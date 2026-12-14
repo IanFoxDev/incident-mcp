@@ -102,3 +102,25 @@ jobs:
           docker logs tempo
           exit 1
       - run: go test -race -v -run TestLive ./internal/loki ./internal/tempo
+
+  # The lab: break the orders service one way at a time, ask incident-mcp over
+  # HTTP as an agent would, and check that the cause is found and nothing leaks.
+  lab:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/incident-lab
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: vet the orders service
+        working-directory: examples/incident-lab/orders
+        run: go vet ./...
+      - run: docker compose up -d --build --wait
+      - run: INCIDENT_MCP_LAB=1 go test -count=1 -v ./e2e
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

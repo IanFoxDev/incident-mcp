@@ -1,0 +1,336 @@
+// Package e2e breaks the incident lab one way at a time and checks that an
+// agent, calling incident-mcp over HTTP as any MCP client would, finds the cause.
+//
+//	cd examples/incident-lab && docker compose up -d --build --wait
+//	INCIDENT_MCP_LAB=1 go test -count=1 ./examples/incident-lab/e2e
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ianfoxdev/incident-mcp/internal/postgres"
+)
+
+func env(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
+var (
+	apiURL = "http://127.0.0.1:" + env("LAB_API_PORT", "58081")
+	mcpURL = "http://127.0.0.1:" + env("LAB_MCP_PORT", "58080") + "/mcp"
+	pgURL  = "postgres://careless:careless@127.0.0.1:" + env("LAB_PG_PORT", "55433") + "/orders"
+	token  = env("LAB_TOKEN", "lab-token-0123456789abcdef0123456789")
+)
+
+type bearer struct{}
+
+func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+token)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// agent is an MCP client the way an agent would hold one.
+type agent struct {
+	t  *testing.T
+	cs *mcp.ClientSession
+}
+
+func connect(t *testing.T) *agent {
+	if os.Getenv("INCIDENT_MCP_LAB") == "" {
+		t.Skip("set INCIDENT_MCP_LAB=1 with the lab running")
+	}
+	c := mcp.NewClient(&mcp.Implementation{Name: "lab-e2e", Version: "1"}, nil)
+	cs, err := c.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: mcpURL, HTTPClient: &http.Client{Transport: bearer{}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return &agent{t: t, cs: cs}
+}
+
+// call returns the tool's answer as text and decodes it into out.
+func (a *agent) call(tool string, args map[string]any, out any) string {
+	a.t.Helper()
+	res, err := a.cs.CallTool(a.t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		a.t.Fatalf("%s: %v", tool, err)
+	}
+	var text string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text += tc.Text
+		}
+	}
+	if res.IsError {
+		a.t.Fatalf("%s: %s", tool, text)
+	}
+	if out != nil {
+		if err := json.Unmarshal([]byte(text), out); err != nil {
+			a.t.Fatalf("%s: %v\n%s", tool, err, text)
+		}
+	}
+	return text
+}
+
+// eventually retries check until it passes or 40 seconds go by: logs and spans
+// reach Loki and Tempo a second or two after they happen.
+func eventually(t *testing.T, what string, check func() error) {
+	t.Helper()
+	var err error
+	for deadline := time.Now().Add(40 * time.Second); time.Now().Before(deadline); time.Sleep(time.Second) {
+		if err = check(); err == nil {
+			return
+		}
+	}
+	t.Fatalf("%s: %v", what, err)
+}
+
+// scenario breaks the lab and mends it when the test ends.
+func scenario(t *testing.T, name string) map[string]any {
+	t.Helper()
+	post := func(name string) map[string]any {
+		req, _ := http.NewRequestWithContext(context.WithoutCancel(t.Context()), http.MethodPost, apiURL+"/_lab/scenario/"+name, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("scenario %s: %s %s", name, resp.Status, body)
+		}
+		var out map[string]any
+		_ = json.Unmarshal(body, &out)
+		return out
+	}
+	post("reset")
+	t.Cleanup(func() { post("reset") })
+	return post(name)
+}
+
+func TestLock(t *testing.T) {
+	a := connect(t)
+	scenario(t, "lock")
+	var b struct {
+		Sessions []struct {
+			Depth       int
+			PID         int32
+			State       string
+			Application string
+			Query       string
+		}
+		Waiting int
+	}
+	eventually(t, "pg_blocking", func() error {
+		a.call("pg_blocking", nil, &b)
+		if b.Waiting < 2 {
+			return fmt.Errorf("waiting %d", b.Waiting)
+		}
+		return nil
+	})
+	root := b.Sessions[0]
+	if root.Depth != 0 || root.State != "idle in transaction" || root.Application != "orders-api" || !strings.Contains(root.Query, "UPDATE orders SET status = $1") {
+		t.Fatalf("head of the chain %+v", root)
+	}
+
+	var snap struct {
+		Parts []struct {
+			Kind string
+			Data struct {
+				LockChains []struct{ PID int32 } `json:"lock_chains"`
+				Waiting    int
+			}
+		}
+	}
+	a.call("incident_snapshot", nil, &snap)
+	if p := part(t, snap.Parts, "postgres"); p.Data.Waiting < 2 || p.Data.LockChains[0].PID != root.PID {
+		t.Fatalf("snapshot %+v", p)
+	}
+}
+
+func TestLag(t *testing.T) {
+	a := connect(t)
+	scenario(t, "lag")
+	var l struct {
+		Groups []struct {
+			Group             string
+			Lag               int64
+			ConsumedPerSecond float64 `json:"consumed_per_second"`
+		}
+	}
+	a.call("kafka_lag", map[string]any{"group": "billing", "window_seconds": 3}, &l)
+	if len(l.Groups) != 1 || l.Groups[0].Lag < 20 || l.Groups[0].ConsumedPerSecond > 2 {
+		t.Fatalf("kafka_lag %+v", l)
+	}
+
+	var e struct {
+		Groups []struct{ Service, Template string }
+	}
+	eventually(t, "logs_errors", func() error {
+		a.call("logs_errors", map[string]any{"since_minutes": 5}, &e)
+		for _, g := range e.Groups {
+			if g.Service == "billing" && strings.HasPrefix(g.Template, "psp call failed: timeout after") {
+				return nil
+			}
+		}
+		return fmt.Errorf("no psp timeouts in %+v", e.Groups)
+	})
+
+	var snap struct {
+		Parts []struct {
+			Kind string
+			Data struct {
+				Lagging []struct{ Group string }
+				Errors  []struct{ Template string }
+			}
+		}
+	}
+	a.call("incident_snapshot", map[string]any{"since_minutes": 5}, &snap)
+	if p := part(t, snap.Parts, "kafka"); !slices.ContainsFunc(p.Data.Lagging, func(g struct{ Group string }) bool { return g.Group == "billing" }) {
+		t.Fatalf("kafka part %+v", p)
+	}
+	if p := part(t, snap.Parts, "loki"); len(p.Data.Errors) == 0 {
+		t.Fatalf("loki part %+v", p)
+	}
+}
+
+func TestPoison(t *testing.T) {
+	a := connect(t)
+	out := scenario(t, "poison")
+	traceID, _ := out["trace_id"].(string)
+
+	var peek struct {
+		Messages []struct {
+			Headers map[string]string
+			Body    map[string]any
+		}
+	}
+	var text string
+	eventually(t, "kafka_peek", func() error {
+		text = a.call("kafka_peek", map[string]any{"topic": "orders.dlq"}, &peek)
+		if !strings.Contains(text, traceID) {
+			return fmt.Errorf("the poison message is not in the dead letter topic yet")
+		}
+		return nil
+	})
+	for _, leak := range []string{"4111", "jane.doe"} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("%q reached the agent:\n%s", leak, text)
+		}
+	}
+	m := peek.Messages[len(peek.Messages)-1]
+	if m.Body["card_number"] != "[masked:card_number]" || !strings.HasPrefix(m.Headers["error"], "amount_cents is not a number") {
+		t.Fatalf("message %+v", m)
+	}
+
+	// The trace crossed Kafka: the api published, billing consumed and failed.
+	var tr struct {
+		Services []string
+		Errors   int
+		Spans    []struct{ Service, Name, Error string }
+	}
+	eventually(t, "trace_get", func() error {
+		a.call("trace_get", map[string]any{"trace_id": traceID}, &tr)
+		if !slices.Contains(tr.Services, "billing") || tr.Errors == 0 {
+			return fmt.Errorf("trace %+v", tr)
+		}
+		return nil
+	})
+	if !slices.Contains(tr.Services, "orders-api") || !slices.ContainsFunc(tr.Spans, func(s struct{ Service, Name, Error string }) bool {
+		return s.Service == "billing" && strings.Contains(s.Error, "amount_cents")
+	}) {
+		t.Fatalf("trace %+v", tr)
+	}
+
+	var snap struct {
+		Parts []struct {
+			Kind string
+			Data struct {
+				Trace    []struct{ Service string }
+				Services []string
+			}
+		}
+	}
+	eventually(t, "snapshot by trace", func() error {
+		a.call("incident_snapshot", map[string]any{"since_minutes": 5, "trace_id": traceID}, &snap)
+		if p := part(t, snap.Parts, "loki"); len(p.Data.Trace) < 2 {
+			return fmt.Errorf("log lines of the trace: %+v", p.Data.Trace)
+		}
+		return nil
+	})
+	if p := part(t, snap.Parts, "tempo"); !slices.Contains(p.Data.Services, "billing") {
+		t.Fatalf("tempo part %+v", p)
+	}
+}
+
+func TestSlowQuery(t *testing.T) {
+	a := connect(t)
+	scenario(t, "slow-query")
+	var top struct {
+		Statements []struct {
+			QueryID string `json:"query_id"`
+			Calls   int64
+			Query   string
+		}
+	}
+	a.call("pg_top_statements", map[string]any{"order_by": "total_time"}, &top)
+	i := slices.IndexFunc(top.Statements, func(s struct {
+		QueryID string `json:"query_id"`
+		Calls   int64
+		Query   string
+	}) bool {
+		return strings.Contains(s.Query, "WHERE customer_email = $1")
+	})
+	if i < 0 || i > 2 {
+		t.Fatalf("lookup by email is not among the top statements: %+v", top.Statements)
+	}
+	var plan struct{ Plan []string }
+	a.call("pg_explain", map[string]any{"query_id": top.Statements[i].QueryID}, &plan)
+	if !strings.Contains(strings.Join(plan.Plan, "\n"), "Seq Scan on orders") {
+		t.Fatalf("plan %v", plan.Plan)
+	}
+}
+
+// A role that can write is refused before any tool is served.
+func TestRefusesRoleThatWrites(t *testing.T) {
+	if os.Getenv("INCIDENT_MCP_LAB") == "" {
+		t.Skip("set INCIDENT_MCP_LAB=1 with the lab running")
+	}
+	db, err := postgres.Open(t.Context(), "orders", pgURL)
+	if err == nil {
+		db.Close()
+		t.Fatal("a role with INSERT was accepted")
+	}
+	if !strings.Contains(err.Error(), "INSERT") {
+		t.Fatalf("the refusal does not say why: %v", err)
+	}
+}
+
+func part[P any](t *testing.T, parts []P, kind string) P {
+	t.Helper()
+	i := slices.IndexFunc(parts, func(p P) bool {
+		raw, _ := json.Marshal(p)
+		var k struct{ Kind string }
+		_ = json.Unmarshal(raw, &k)
+		return k.Kind == kind
+	})
+	if i < 0 {
+		t.Fatalf("no %s part", kind)
+	}
+	return parts[i]
+}

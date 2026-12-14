@@ -1,6 +1,6 @@
 LINT_IMAGE := golangci/golangci-lint:v2.14.0
 
-.PHONY: test test-pg vet fmt lint build check
+.PHONY: test test-pg lab lab-test lab-down vet fmt lint build check
 
 test:
 	go test -race ./...
@@ -15,6 +15,15 @@ test-pg:
 	INCIDENT_MCP_REQUIRE_DB=1 INCIDENT_MCP_TEST_PG=postgres://postgres:postgres@127.0.0.1:55432/postgres \
 		go test -race -count=1 ./internal/postgres ./cmd/...; \
 		status=$$?; docker rm -f incident-mcp-test-pg >/dev/null; exit $$status
+
+# lab starts the incident lab, lab-test breaks it and checks what incident-mcp finds.
+LAB := docker compose -f examples/incident-lab/compose.yaml
+lab:
+	$(LAB) up -d --build --wait
+lab-test:
+	INCIDENT_MCP_LAB=1 go test -count=1 -v ./examples/incident-lab/e2e
+lab-down:
+	$(LAB) down -v
 
 vet:
 	go vet ./...
