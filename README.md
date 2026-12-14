@@ -12,6 +12,11 @@ for Loki and Tempo, [docs/snapshot.md](docs/snapshot.md) for the call that reads
 them all at once, and [docs/serving.md](docs/serving.md) for stdio, HTTP with
 tokens and the audit log.
 
+To see it work, [examples/incident-lab](examples/incident-lab) is a small orders
+service with PostgreSQL, Kafka, Loki and Tempo that breaks on request in four ways
+(a held lock, a lagging consumer, a poison message, a slow query), with
+incident-mcp next to it.
+
 ## License
 
 MIT
