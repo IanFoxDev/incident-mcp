@@ -112,7 +112,7 @@ func TestSourcesIsAudited(t *testing.T) {
 	if len(es) != 1 {
 		t.Fatalf("%d audit entries, want 1", len(es))
 	}
-	if e := es[0]; e.Tool != "sources" || e.Client != "stdio" || e.Rows != 1 || e.Bytes == 0 || e.Error != "" || e.Time.IsZero() {
+	if e := es[0]; e.Tool != "sources" || e.Client != "stdio" || e.Agent != "test 0" || e.Rows != 1 || e.Bytes == 0 || e.Error != "" || e.Time.IsZero() {
 		t.Fatalf("entry %+v", e)
 	}
 }

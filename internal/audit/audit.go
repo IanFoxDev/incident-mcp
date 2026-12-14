@@ -15,9 +15,13 @@ import (
 type Entry struct {
 	Time time.Time `json:"time"`
 	// Client is "stdio" for a local client, or the name of the token over HTTP.
-	Client string          `json:"client"`
-	Tool   string          `json:"tool"`
-	Args   json.RawMessage `json:"args,omitempty"`
+	Client string `json:"client"`
+	// Agent is the name and version the MCP client gave when it connected, such
+	// as "claude-code 2.1.0". The client says it about itself: Client is what
+	// was checked.
+	Agent string          `json:"agent,omitempty"`
+	Tool  string          `json:"tool"`
+	Args  json.RawMessage `json:"args,omitempty"`
 	// Rows, Bytes and Masked describe the result the agent got.
 	Rows       int    `json:"rows"`
 	Bytes      int    `json:"bytes"`

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -115,7 +116,7 @@ func Add[In, Out any](s *Server, t *mcp.Tool, h func(context.Context, In) (Out, 
 		defer cancel()
 
 		out, err := h(ctx, in)
-		e := audit.Entry{Time: start.UTC(), Client: client(req), Tool: t.Name, Args: req.Params.Arguments}
+		e := audit.Entry{Time: start.UTC(), Client: client(req), Agent: agent(req), Tool: t.Name, Args: req.Params.Arguments}
 		if err == nil {
 			// Counts come from the tool's own value: the cleaned copy goes through
 			// JSON and keeps only exported fields.
@@ -245,6 +246,18 @@ func (s *Server) measure(e *audit.Entry, out any) error {
 		return fmt.Errorf("result is %d bytes, over the limit of %d: narrow the window or ask for fewer rows", e.Bytes, s.limits.Bytes)
 	}
 	return nil
+}
+
+// agent is what the MCP client said it is when it connected.
+func agent(req *mcp.CallToolRequest) string {
+	if req.Session == nil {
+		return ""
+	}
+	p := req.Session.InitializeParams()
+	if p == nil || p.ClientInfo == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.ClientInfo.Name + " " + p.ClientInfo.Version)
 }
 
 // client names the caller in the audit log.
