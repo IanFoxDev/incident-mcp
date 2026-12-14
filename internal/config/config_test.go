@@ -80,6 +80,31 @@ kafka:
 	}
 }
 
+func TestLokiAndTempo(t *testing.T) {
+	c, err := Parse([]byte(`
+loki:
+  - name: logs
+    url: https://gateway.internal/loki
+    tenant: prod
+    bearer_token: ${LOKI_TOKEN}
+tempo:
+  - name: traces
+    url: http://tempo:3200
+limits:
+  window: 30m
+`), env(map[string]string{"LOKI_TOKEN": "t0k"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := c.Loki[0]
+	if l.Name != "logs" || l.Tenant != "prod" || l.BearerToken != "t0k" || l.Selector != `{service_name=~".+"}` {
+		t.Fatalf("loki %+v", l)
+	}
+	if c.Tempo[0].URL != "http://tempo:3200" || c.Limits.Window != Duration(30*time.Minute) {
+		t.Fatalf("tempo %+v, limits %+v", c.Tempo, c.Limits)
+	}
+}
+
 func TestMasking(t *testing.T) {
 	c, err := Parse([]byte(`
 masking:
@@ -110,6 +135,10 @@ func TestErrors(t *testing.T) {
 		"bad mechanism":     {"kafka:\n  - name: events\n    brokers: [k:9092]\n    sasl: {mechanism: GSSAPI}\n", "GSSAPI"},
 		"bad peek":          {"kafka:\n  - name: events\n    brokers: [k:9092]\n    peek: ['[']\n", "peek pattern"},
 		"name across kinds": {"kafka:\n  - {name: a, brokers: [k:9092]}\npostgres:\n  - {name: a, url: postgres://x}\n", "used twice"},
+		"loki url":          {"loki:\n  - {name: logs, url: 'loki:3100'}\n", "must be http"},
+		"tempo name":        {"tempo:\n  - {name: Traces, url: 'http://tempo:3200'}\n", "tempo 1"},
+		"two auths":         {"loki:\n  - {name: logs, url: 'http://l', bearer_token: t, username: u}\n", "not both"},
+		"negative window":   {"limits:\n  window: -1h\n", "negative"},
 		"bad pattern":       {"masking:\n  patterns:\n    - name: acc\n      regexp: '('\n", "masking pattern acc"},
 	} {
 		t.Run(name, func(t *testing.T) {

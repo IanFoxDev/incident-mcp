@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -28,6 +29,32 @@ type Config struct {
 	Postgres []Postgres `yaml:"postgres"`
 	// Kafka are the clusters to read.
 	Kafka []Kafka `yaml:"kafka"`
+	// Loki are the log stores to read.
+	Loki []Loki `yaml:"loki"`
+	// Tempo are the trace stores to read.
+	Tempo []HTTP `yaml:"tempo"`
+}
+
+// HTTP is a source read over HTTP, such as Loki or Tempo.
+type HTTP struct {
+	Name string `yaml:"name"`
+	// URL is where the API is, such as http://loki:3100; a path in it, such as
+	// https://gateway/loki, is kept in front of every request.
+	URL string `yaml:"url"`
+	// Tenant is sent as X-Scope-OrgID when the store is multi-tenant.
+	Tenant string `yaml:"tenant"`
+	// BearerToken, or Username and Password, authenticate.
+	BearerToken string `yaml:"bearer_token"`
+	Username    string `yaml:"username"`
+	Password    string `yaml:"password"`
+}
+
+// Loki is a log store.
+type Loki struct {
+	HTTP `yaml:",inline"`
+	// Selector is the stream selector for searches that have none of their own,
+	// such as by trace id; the default matches every stream with a service name.
+	Selector string `yaml:"selector"`
 }
 
 // Kafka is one cluster. Messages are read without a consumer group; see
@@ -81,10 +108,12 @@ type Limits struct {
 	Text int `yaml:"text"`
 	// Timeout is how long one tool call may take, including its queries.
 	Timeout Duration `yaml:"timeout"`
+	// Window is the longest time range a log search may cover.
+	Window Duration `yaml:"window"`
 }
 
 // Defaults are used for every limit the file leaves out.
-var Defaults = Limits{Rows: 50, Bytes: 32 << 10, Text: 2 << 10, Timeout: Duration(10 * time.Second)}
+var Defaults = Limits{Rows: 50, Bytes: 32 << 10, Text: 2 << 10, Timeout: Duration(10 * time.Second), Window: Duration(time.Hour)}
 
 // Duration is a time.Duration written as "10s" or "2m" in YAML.
 type Duration time.Duration
@@ -151,7 +180,10 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 	if c.Limits.Timeout == 0 {
 		c.Limits.Timeout = Defaults.Timeout
 	}
-	if c.Limits.Rows < 0 || c.Limits.Bytes < 0 || c.Limits.Text < 0 || c.Limits.Timeout < 0 {
+	if c.Limits.Window == 0 {
+		c.Limits.Window = Defaults.Window
+	}
+	if c.Limits.Window < 0 || c.Limits.Rows < 0 || c.Limits.Bytes < 0 || c.Limits.Text < 0 || c.Limits.Timeout < 0 {
 		return nil, errors.New("limits must not be negative")
 	}
 	if _, err := mask.New(c.Masking); err != nil {
@@ -175,6 +207,31 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 			}
 		}
 		seen[k.Name] = true
+	}
+	var https []HTTP
+	for i := range c.Loki {
+		if c.Loki[i].Selector == "" {
+			c.Loki[i].Selector = `{service_name=~".+"}`
+		}
+		https = append(https, c.Loki[i].HTTP)
+	}
+	for i, h := range append(https, c.Tempo...) {
+		kind := "loki"
+		if i >= len(c.Loki) {
+			kind, i = "tempo", i-len(c.Loki)
+		}
+		u, err := url.Parse(h.URL)
+		switch {
+		case !sourceName.MatchString(h.Name):
+			return nil, fmt.Errorf("%s %d: name %q must be lower case letters, digits, _ and -", kind, i+1, h.Name)
+		case seen[h.Name]:
+			return nil, fmt.Errorf("%s %d: name %q is used twice", kind, i+1, h.Name)
+		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
+			return nil, fmt.Errorf("%s %s: url %q must be http:// or https:// with a host", kind, h.Name, h.URL)
+		case h.BearerToken != "" && h.Username != "":
+			return nil, fmt.Errorf("%s %s: use bearer_token or username, not both", kind, h.Name)
+		}
+		seen[h.Name] = true
 	}
 	for i, p := range c.Postgres {
 		switch {
