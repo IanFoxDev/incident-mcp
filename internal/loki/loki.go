@@ -82,6 +82,47 @@ func Register(srv *server.Server, stores []*Store) {
 		Description: "Error lines over the window grouped by what they say, with numbers and ids taken out: count, " +
 			"service, first and last time, and the newest example. The first call to see what is failing." + src,
 	}, t.errors)
+	for _, s := range stores {
+		srv.AddPart(server.Part{Source: s.Name, Kind: "loki", Read: func(ctx context.Context, w server.Window) (any, error) {
+			return t.snapshot(ctx, s, w)
+		}})
+	}
+}
+
+// Snapshot is what incident_snapshot shows of a log store over the window.
+type Snapshot struct {
+	// Errors are the 10 largest error groups, without examples.
+	Errors  []ErrorGroup `json:"errors"`
+	Scanned int          `json:"scanned"`
+	// Trace are the newest 20 lines that hold the trace id, when one was given.
+	Trace  []Line `json:"trace,omitempty"`
+	masked int
+}
+
+// Rows is the number of groups and lines.
+func (s Snapshot) Rows() int { return len(s.Errors) + len(s.Trace) }
+
+// Masked is what was masked by key.
+func (s Snapshot) Masked() int { return s.masked }
+
+func (t *tools) snapshot(ctx context.Context, s *Store, w server.Window) (Snapshot, error) {
+	e, err := t.errorsIn(ctx, s, s.selector, w.From, w.To)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	out := Snapshot{Errors: []ErrorGroup{}, Scanned: e.Scanned}
+	for _, g := range e.Groups[:min(len(e.Groups), 10)] {
+		g.Example = nil
+		out.Errors = append(out.Errors, g)
+	}
+	if w.TraceID != "" {
+		q, err := t.queryIn(ctx, s, s.selector+` |= "`+w.TraceID+`"`, w.From, w.To, 20)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		out.Trace, out.masked = q.Lines, q.masked
+	}
+	return out, nil
 }
 
 type tools struct {
@@ -243,6 +284,11 @@ func (t *tools) query(ctx context.Context, in QueryInput) (QueryResult, error) {
 	if limit <= 0 || limit > t.s.Limits().Rows {
 		limit = t.s.Limits().Rows
 	}
+	return t.queryIn(ctx, s, q, from, to, limit)
+}
+
+// queryIn returns up to limit lines of a log query, newest first.
+func (t *tools) queryIn(ctx context.Context, s *Store, q string, from, to time.Time, limit int) (QueryResult, error) {
 	entries, err := s.read(ctx, q, from, to, limit+1)
 	if err != nil {
 		return QueryResult{}, err
@@ -286,7 +332,7 @@ type ErrorGroup struct {
 	Count    int    `json:"count"`
 	First    string `json:"first"`
 	Last     string `json:"last"`
-	Example  Line   `json:"example"`
+	Example  *Line  `json:"example,omitempty"`
 }
 
 // ErrorsResult is the answer of logs_errors.
@@ -326,6 +372,11 @@ func (t *tools) errors(ctx context.Context, in ErrorsInput) (ErrorsResult, error
 	if q == "" {
 		q = s.selector
 	}
+	return t.errorsIn(ctx, s, q, from, to)
+}
+
+// errorsIn groups the error lines of the streams q selects.
+func (t *tools) errorsIn(ctx context.Context, s *Store, q string, from, to time.Time) (ErrorsResult, error) {
 	q += errorFilter
 	entries, err := s.read(ctx, q, from, to, scan)
 	if err != nil {
@@ -350,7 +401,7 @@ func (t *tools) errors(ctx context.Context, in ErrorsInput) (ErrorsResult, error
 			// Entries are newest first: the first line of a group is its newest.
 			ex, n := t.line(e)
 			r.masked += n
-			g = &ErrorGroup{Service: service, Template: Template(text), Last: e.at.Format(time.RFC3339Nano), Example: ex}
+			g = &ErrorGroup{Service: service, Template: Template(text), Last: e.at.Format(time.RFC3339Nano), Example: &ex}
 			byKey[key] = g
 			order = append(order, key)
 		}

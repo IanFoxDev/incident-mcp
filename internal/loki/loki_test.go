@@ -187,6 +187,43 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+// snapshotOf calls incident_snapshot and returns the part of kind as JSON.
+func snapshotOf(t *testing.T, cs *mcp.ClientSession, args map[string]any, kind string) json.RawMessage {
+	t.Helper()
+	var r struct {
+		Parts []struct {
+			Kind  string
+			Error string
+			Data  json.RawMessage
+		}
+	}
+	if e := call(t, cs, "incident_snapshot", args, &r); e != "" {
+		t.Fatal(e)
+	}
+	for _, p := range r.Parts {
+		if p.Kind == kind {
+			if p.Error != "" {
+				t.Fatalf("%s part: %s", kind, p.Error)
+			}
+			return p.Data
+		}
+	}
+	return nil
+}
+
+func TestSnapshot(t *testing.T) {
+	cs := serve(t, newFake(t).URL)
+	var s Snapshot
+	if err := json.Unmarshal(snapshotOf(t, cs, map[string]any{"trace_id": fixtureTrace}, "loki"), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Errors) != 2 || s.Errors[0].Example != nil || s.Errors[0].Count != 2 || len(s.Trace) != 3 {
+		t.Fatalf("snapshot %+v", s)
+	}
+}
+
+const fixtureTrace = "4bf92f3577b34da6a3ce929d0e0e4736"
+
 func TestTemplate(t *testing.T) {
 	for in, want := range map[string]string{
 		"timeout after 1200ms": "timeout after <n>ms",

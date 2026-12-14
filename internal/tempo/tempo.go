@@ -78,7 +78,19 @@ func Register(srv *server.Server, stores []*Store) {
 			"error and exception. critical marks the chain of spans that decided the trace's duration. Large traces " +
 			"keep errors and the critical path first. Trace stores: " + strings.Join(names, ", ") + ".",
 	}, t.get)
+	for _, s := range stores {
+		srv.AddPart(server.Part{Source: s.Name, Kind: "tempo", Read: func(ctx context.Context, w server.Window) (any, error) {
+			if w.TraceID == "" {
+				return nil, nil
+			}
+			return t.getN(ctx, s, w.TraceID, snapshotSpans)
+		}})
+	}
 }
+
+// snapshotSpans is how many spans of the trace incident_snapshot shows: errors
+// and the critical path come first.
+const snapshotSpans = 15
 
 type tools struct {
 	s      *server.Server
@@ -160,9 +172,14 @@ func (t *tools) get(ctx context.Context, in GetInput) (GetResult, error) {
 	if !hexID.MatchString(in.TraceID) {
 		return GetResult{}, fmt.Errorf("trace_id %q is not 16 or 32 hex digits", in.TraceID)
 	}
-	id := strings.ToLower(fmt.Sprintf("%032s", in.TraceID))
+	return t.getN(ctx, s, in.TraceID, t.s.Limits().Rows)
+}
+
+// getN reads a trace and keeps at most limit spans.
+func (t *tools) getN(ctx context.Context, s *Store, traceID string, limit int) (GetResult, error) {
+	id := strings.ToLower(fmt.Sprintf("%032s", traceID))
 	var answer otlpAnswer
-	err = s.http.Get(ctx, pathTrace+id, nil, &answer)
+	err := s.http.Get(ctx, pathTrace+id, nil, &answer)
 	var se *httpget.StatusError
 	if errors.As(err, &se) && se.Code == http.StatusNotFound || err == nil && len(answer.Trace.ResourceSpans) == 0 {
 		return GetResult{}, fmt.Errorf("trace %s not found: Tempo keeps traces for its retention, and a new one can take a few seconds to appear", id)
@@ -171,7 +188,7 @@ func (t *tools) get(ctx context.Context, in GetInput) (GetResult, error) {
 		return GetResult{}, err
 	}
 	spans := flatten(answer.Trace.ResourceSpans)
-	r := tree(spans, t.s.Limits().Rows, t.s.Masker())
+	r := tree(spans, limit, t.s.Masker())
 	r.Source, r.TraceID = s.Name, id
 	return r, nil
 }

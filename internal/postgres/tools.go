@@ -47,6 +47,41 @@ func Register(s *server.Server, dbs []*DB) {
 		Description: "The generic plan of a statement from pg_top_statements or pg_activity, by query_id, built with " +
 			"EXPLAIN (GENERIC_PLAN): the statement is not run. PostgreSQL 16 or later." + src,
 	}, t.explain)
+	for _, d := range dbs {
+		s.AddPart(server.Part{Source: d.Name, Kind: "postgres", Read: func(ctx context.Context, _ server.Window) (any, error) {
+			return t.snapshot(ctx, d.Name)
+		}})
+	}
+}
+
+// Snapshot is what incident_snapshot shows of a database: what holds locks
+// and what has been open too long, as it is now; the window does not apply.
+type Snapshot struct {
+	LockChains []Blocker `json:"lock_chains"`
+	Waiting    int       `json:"waiting"`
+	// LongTransactions are the 10 oldest transactions open for 30 seconds or more.
+	LongTransactions []Session `json:"long_transactions"`
+}
+
+// Rows is the number of sessions.
+func (s Snapshot) Rows() int { return len(s.LockChains) + len(s.LongTransactions) }
+
+// Masked is zero, as for the tools it comes from.
+func (Snapshot) Masked() int { return 0 }
+
+// IDKeys keeps query ids out of masking.
+func (Snapshot) IDKeys() []string { return []string{"query_id"} }
+
+func (t *tools) snapshot(ctx context.Context, source string) (Snapshot, error) {
+	b, err := t.blocking(ctx, BlockingInput{Source: source})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	a, err := t.activity(ctx, ActivityInput{Source: source, MinSeconds: 30, Limit: 10})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Snapshot{LockChains: b.Sessions, Waiting: b.Waiting, LongTransactions: a.Sessions}, nil
 }
 
 type tools struct {

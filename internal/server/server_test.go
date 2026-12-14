@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -290,5 +291,68 @@ func TestIDsAreNotCards(t *testing.T) {
 	}
 	if got.Other != "-[masked:pan]" || got.IDs[1] != "card [masked:pan]" {
 		t.Errorf("not masked: %+v", got)
+	}
+}
+
+type pgPart struct {
+	QueryID string `json:"query_id"`
+	Query   string `json:"query"`
+}
+
+func (pgPart) Rows() int        { return 1 }
+func (pgPart) Masked() int      { return 2 }
+func (pgPart) IDKeys() []string { return []string{"query_id"} }
+
+func TestSnapshot(t *testing.T) {
+	var log bytes.Buffer
+	s := newServer(t, config.Defaults, audit.New(&log), nil)
+	var got Window
+	var mu sync.Mutex
+	s.AddPart(Part{Source: "orders", Kind: "postgres", Read: func(_ context.Context, w Window) (any, error) {
+		mu.Lock()
+		got = w
+		mu.Unlock()
+		return pgPart{QueryID: "-4111111111111111", Query: "card 4111111111111111 " + strings.Repeat("x", 400)}, nil
+	}})
+	s.AddPart(Part{Source: "events", Kind: "kafka", Read: func(context.Context, Window) (any, error) {
+		return nil, errors.New("dial tcp: connection refused")
+	}})
+	s.AddPart(Part{Source: "traces", Kind: "tempo", Read: func(context.Context, Window) (any, error) { return nil, nil }})
+	cs := connect(t, s)
+
+	tools, err := cs.ListTools(t.Context(), nil)
+	if err != nil || len(tools.Tools) != 2 {
+		t.Fatalf("tools %v %v", tools, err)
+	}
+	res := call(t, cs, "incident_snapshot", map[string]any{"since_minutes": 600, "trace_id": "4BF92F3577B34DA6A3CE929D0E0E4736"})
+	if res.IsError {
+		t.Fatal(text(res))
+	}
+	var r struct {
+		TraceID string `json:"trace_id"`
+		Parts   []struct {
+			Source, Error string
+			Data          pgPart
+		}
+	}
+	if err := json.Unmarshal([]byte(text(res)), &r); err != nil {
+		t.Fatal(err)
+	}
+	if got.To.Sub(got.From) != time.Hour || got.TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" || r.TraceID != got.TraceID {
+		t.Fatalf("window %+v", got)
+	}
+	if len(r.Parts) != 2 || r.Parts[1].Error != "dial tcp: connection refused" {
+		t.Fatalf("parts %+v", r.Parts)
+	}
+	d := r.Parts[0].Data
+	if d.QueryID != "-4111111111111111" || !strings.HasPrefix(d.Query, "card [masked:pan] xxx") || !strings.HasSuffix(d.Query, "bytes]") || len(d.Query) > SnapshotText+30 {
+		t.Fatalf("data %+v", d)
+	}
+	es := entries(t, &log)
+	if e := es[len(es)-1]; e.Tool != "incident_snapshot" || e.Rows != 1 || e.Masked != 3 {
+		t.Fatalf("entry %+v", e)
+	}
+	if res := call(t, cs, "incident_snapshot", map[string]any{"trace_id": "nope"}); !res.IsError {
+		t.Fatal("bad trace id accepted")
 	}
 }

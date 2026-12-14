@@ -297,7 +297,20 @@ func TestLockChain(t *testing.T) {
 		t.Errorf("b waits for %q, want %q", got[1].WaitingFor, want)
 	}
 
-	raw, _ := json.Marshal([]any{act, bl})
+	var snap struct {
+		Parts []struct {
+			Kind string
+			Data Snapshot
+		}
+	}
+	if e := call(t, cs, "incident_snapshot", nil, &snap); e != "" {
+		t.Fatal(e)
+	}
+	if s := snap.Parts[0].Data; snap.Parts[0].Kind != "postgres" || s.Waiting != 2 || len(s.LockChains) != 3 || s.LockChains[0].PID != pa {
+		t.Errorf("snapshot %+v", snap)
+	}
+
+	raw, _ := json.Marshal([]any{act, bl, snap})
 	for _, leak := range []string{"jane", "john", "4111"} {
 		if strings.Contains(string(raw), leak) {
 			t.Errorf("results show %q: %s", leak, raw)

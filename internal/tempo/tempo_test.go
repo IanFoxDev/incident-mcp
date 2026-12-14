@@ -158,6 +158,65 @@ func checkFixture(t *testing.T, r GetResult) {
 	}
 }
 
+// snapshotOf calls incident_snapshot and returns the part of kind as JSON.
+func snapshotOf(t *testing.T, cs *mcp.ClientSession, args map[string]any, kind string) json.RawMessage {
+	t.Helper()
+	var r struct {
+		Parts []struct {
+			Kind  string
+			Error string
+			Data  json.RawMessage
+		}
+	}
+	if e := callTool(t, cs, "incident_snapshot", args, &r); e != "" {
+		t.Fatal(e)
+	}
+	for _, p := range r.Parts {
+		if p.Kind == kind {
+			if p.Error != "" {
+				t.Fatalf("%s part: %s", kind, p.Error)
+			}
+			return p.Data
+		}
+	}
+	return nil
+}
+
+func callTool(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any, out any) string {
+	t.Helper()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text += tc.Text
+		}
+	}
+	if res.IsError {
+		return text
+	}
+	if err := json.Unmarshal([]byte(text), out); err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+	return ""
+}
+
+func TestSnapshot(t *testing.T) {
+	cs := serve(t, newFake(t).URL)
+	if d := snapshotOf(t, cs, nil, "tempo"); d != nil {
+		t.Fatalf("a part without a trace id: %s", d)
+	}
+	var r GetResult
+	if err := json.Unmarshal(snapshotOf(t, cs, map[string]any{"trace_id": fixtureID}, "tempo"), &r); err != nil {
+		t.Fatal(err)
+	}
+	if got := shape(r); got != wantShape {
+		t.Fatalf("tree in the snapshot\n%s", got)
+	}
+}
+
 func TestTreeKeepsErrorsAndCriticalPathFirst(t *testing.T) {
 	raw, err := os.ReadFile("testdata/trace.json")
 	if err != nil {

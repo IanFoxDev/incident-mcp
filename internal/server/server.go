@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -49,6 +50,10 @@ type Server struct {
 	mask    *mask.Masker
 	limits  config.Limits
 	sources []Source
+
+	partsMu      sync.Mutex
+	parts        []Part
+	snapshotOnce sync.Once
 }
 
 // New builds a server with the sources tool. Sources register their own tools
@@ -158,21 +163,39 @@ func Add[In, Out any](s *Server, t *mcp.Tool, h func(context.Context, In) (Out, 
 // through JSON, so it sees every string the agent will, and returns a value of
 // the same type, so the result still fits the tool's output schema.
 func clean[Out any](s *Server, out Out) (Out, int, error) {
-	raw, err := json.Marshal(out)
-	if err != nil {
-		return out, 0, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var tree any
-	if err := dec.Decode(&tree); err != nil {
-		return out, 0, err
-	}
 	ids := map[string]bool{}
 	if i, ok := any(out).(Identified); ok {
 		for _, k := range i.IDKeys() {
 			ids[k] = true
 		}
+	}
+	tree, n, err := s.maskTree(out, ids, s.limits.Text)
+	if err != nil {
+		return out, 0, err
+	}
+	raw, err := json.Marshal(tree)
+	if err != nil {
+		return out, 0, err
+	}
+	var clean Out
+	if err := json.Unmarshal(raw, &clean); err != nil {
+		return out, 0, err
+	}
+	return clean, n, nil
+}
+
+// maskTree turns v into decoded JSON with every string masked as text and cut to
+// limit bytes, except whole numbers under the keys in ids.
+func (s *Server) maskTree(v any, ids map[string]bool, limit int) (any, int, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, 0, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var tree any
+	if err := dec.Decode(&tree); err != nil {
+		return nil, 0, err
 	}
 	n := 0
 	tree = eachString(tree, "", func(key, v string) string {
@@ -181,16 +204,9 @@ func clean[Out any](s *Server, out Out) (Out, int, error) {
 		}
 		v, c := s.mask.Text(v)
 		n += c
-		return cut(v, s.limits.Text)
+		return cut(v, limit)
 	})
-	if raw, err = json.Marshal(tree); err != nil {
-		return out, 0, err
-	}
-	var clean Out
-	if err := json.Unmarshal(raw, &clean); err != nil {
-		return out, 0, err
-	}
-	return clean, n, nil
+	return tree, n, nil
 }
 
 // Identified is implemented by results that hold 64-bit identifiers as strings,

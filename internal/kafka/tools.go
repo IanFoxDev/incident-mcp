@@ -51,6 +51,51 @@ func Register(s *server.Server, clusters []*Cluster) {
 				"a consumer group and commits nothing." + src,
 		}, t.peekMessages)
 	}
+	for _, c := range clusters {
+		s.AddPart(server.Part{Source: c.Name, Kind: "kafka", Read: func(ctx context.Context, _ server.Window) (any, error) {
+			return t.snapshot(ctx, c.Name)
+		}})
+	}
+}
+
+// Snapshot is what incident_snapshot shows of a cluster, as it is now.
+type Snapshot struct {
+	// Lagging are the 10 groups furthest behind, measured once.
+	Lagging []GroupLag `json:"lagging"`
+	// Unhealthy are topics with under-replicated or leaderless partitions, of
+	// the first Checked topics.
+	Unhealthy []Topic `json:"unhealthy"`
+	Checked   int     `json:"topics_checked"`
+}
+
+// Rows is the number of groups and topics.
+func (s Snapshot) Rows() int { return len(s.Lagging) + len(s.Unhealthy) }
+
+// Masked is zero: names only.
+func (Snapshot) Masked() int { return 0 }
+
+func (t *tools) snapshot(ctx context.Context, source string) (Snapshot, error) {
+	once := 0.0
+	lag, err := t.lag(ctx, LagInput{Source: source, WindowSeconds: &once})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	topics, err := t.topics(ctx, TopicsInput{Source: source})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s := Snapshot{Lagging: []GroupLag{}, Unhealthy: []Topic{}, Checked: len(topics.Topics)}
+	for _, g := range lag.Groups {
+		if g.Lag > 0 && len(s.Lagging) < 10 {
+			s.Lagging = append(s.Lagging, g)
+		}
+	}
+	for _, tp := range topics.Topics {
+		if tp.UnderReplicated > 0 || tp.Offline > 0 || tp.Error != "" {
+			s.Unhealthy = append(s.Unhealthy, tp)
+		}
+	}
+	return s, nil
 }
 
 type tools struct {
