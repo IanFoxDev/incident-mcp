@@ -16,6 +16,7 @@ import (
 
 	"github.com/ianfoxdev/incident-mcp/internal/audit"
 	"github.com/ianfoxdev/incident-mcp/internal/config"
+	"github.com/ianfoxdev/incident-mcp/internal/mask"
 	"github.com/ianfoxdev/incident-mcp/internal/server"
 )
 
@@ -69,6 +70,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	masker, err := mask.New(cfg.Masking)
+	if err != nil {
+		fmt.Fprintln(stderr, "incident-mcp:", err)
+		return 1
+	}
 	// Sources are opened and checked here; a source that fails its checks stops the
 	// start, see docs/adr/0001-read-only-is-checked-not-configured.md.
 	var sources []server.Source
@@ -84,7 +90,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer func() { _ = log.Close() }()
-	s := server.New(version, cfg.Limits, log, sources)
+	s := server.New(version, cfg.Limits, log, masker, sources)
 	// Over stdio, stdout carries the protocol: nothing else may be written to it.
 	if err := s.MCP().Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "incident-mcp:", err)

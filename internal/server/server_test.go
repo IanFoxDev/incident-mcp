@@ -13,7 +13,17 @@ import (
 
 	"github.com/ianfoxdev/incident-mcp/internal/audit"
 	"github.com/ianfoxdev/incident-mcp/internal/config"
+	"github.com/ianfoxdev/incident-mcp/internal/mask"
 )
+
+func newServer(t *testing.T, limits config.Limits, log *audit.Log, sources []Source) *Server {
+	t.Helper()
+	m, err := mask.New(mask.Rules{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New("test", limits, log, m, sources)
+}
 
 // connect runs s in memory and returns a client session, the way an MCP client
 // would see it.
@@ -69,7 +79,7 @@ func entries(t *testing.T, buf *bytes.Buffer) []audit.Entry {
 }
 
 func TestToolsAreMarkedReadOnly(t *testing.T) {
-	s := New("test", config.Defaults, audit.New(&bytes.Buffer{}), nil)
+	s := newServer(t, config.Defaults, audit.New(&bytes.Buffer{}), nil)
 	res, err := connect(t, s).ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +96,7 @@ func TestToolsAreMarkedReadOnly(t *testing.T) {
 func TestSourcesIsAudited(t *testing.T) {
 	var log bytes.Buffer
 	sources := []Source{{Name: "main", Kind: "postgres", Checks: []string{"role has no write privileges"}}}
-	s := New("test", config.Defaults, audit.New(&log), sources)
+	s := newServer(t, config.Defaults, audit.New(&log), sources)
 	res := call(t, connect(t, s), "sources", nil)
 	if res.IsError {
 		t.Fatal(text(res))
@@ -112,7 +122,7 @@ type broken struct{}
 func (broken) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
 func TestNoAuditNoResult(t *testing.T) {
-	s := New("test", config.Defaults, audit.New(broken{}), []Source{{Name: "secret-db", Kind: "postgres"}})
+	s := newServer(t, config.Defaults, audit.New(broken{}), []Source{{Name: "secret-db", Kind: "postgres"}})
 	res := call(t, connect(t, s), "sources", nil)
 	if !res.IsError || strings.Contains(text(res), "secret-db") || !strings.Contains(text(res), "could not be recorded") {
 		t.Fatalf("result %v: %s", res.IsError, text(res))
@@ -132,8 +142,8 @@ func (rowsResult) Masked() int { return 0 }
 
 func TestLimits(t *testing.T) {
 	var log bytes.Buffer
-	limits := config.Limits{Rows: 50, Bytes: 200, Timeout: config.Duration(100 * time.Millisecond)}
-	s := New("test", limits, audit.New(&log), nil)
+	limits := config.Limits{Rows: 50, Bytes: 200, Text: 100, Timeout: config.Duration(100 * time.Millisecond)}
+	s := newServer(t, limits, audit.New(&log), nil)
 	Add(s, &mcp.Tool{Name: "lines"}, func(_ context.Context, in rowsInput) (rowsResult, error) {
 		return rowsResult{Lines: make([]string, in.N)}, nil
 	})
@@ -161,5 +171,98 @@ func TestLimits(t *testing.T) {
 	}
 	if string(es[0].Args) != `{"n":3}` {
 		t.Fatalf("args %s", es[0].Args)
+	}
+}
+
+type message struct {
+	Offset int64  `json:"offset"`
+	Key    string `json:"key"`
+	Body   any    `json:"body"`
+}
+
+type peekResult struct {
+	Messages []message `json:"messages"`
+	Cut      int       `json:"cut,omitempty"`
+	masked   int
+}
+
+func (r peekResult) Rows() int   { return len(r.Messages) }
+func (r peekResult) Masked() int { return r.masked }
+
+func TestResultsAreMasked(t *testing.T) {
+	var log bytes.Buffer
+	limits := config.Defaults
+	limits.Text = 40
+	s := newServer(t, limits, audit.New(&log), nil)
+	Add(s, &mcp.Tool{Name: "peek"}, func(context.Context, struct{}) (peekResult, error) {
+		// The tool masks the body by key; Add masks the rest as text.
+		body, n := s.Masker().Body([]byte(`{"order":7,"card_number":"4111111111111111","cvv":"123"}`))
+		msgs, cut := Cut([]message{
+			{Offset: 4111111111111111, Key: "jane@example.com", Body: body},
+			{Offset: 2, Key: "order-8", Body: "declined 5555 5555 5555 4444 " + strings.Repeat("x", 100)},
+			{Offset: 3, Key: "order-9"},
+		}, 2)
+		return peekResult{Messages: msgs, Cut: cut, masked: n}, nil
+	})
+	Add(s, &mcp.Tool{Name: "fail"}, func(context.Context, struct{}) (peekResult, error) {
+		return peekResult{}, errors.New(`duplicate key value: Key (email)=(jane@example.com) already exists`)
+	})
+	cs := connect(t, s)
+
+	res := call(t, cs, "peek", nil)
+	if res.IsError {
+		t.Fatal(text(res))
+	}
+	got := text(res)
+	for _, leak := range []string{"jane@", "4111111111111111\"", "5555", `"123"`} {
+		if strings.Contains(got, leak) {
+			t.Errorf("result has %q: %s", leak, got)
+		}
+	}
+	var r peekResult
+	if err := json.Unmarshal([]byte(got), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Cut != 1 || len(r.Messages) != 2 {
+		t.Fatalf("rows %d, cut %d", len(r.Messages), r.Cut)
+	}
+	// A number stays a number: the output schema says so, and an offset is not a card.
+	if r.Messages[0].Offset != 4111111111111111 || r.Messages[0].Key != "[masked:email]" {
+		t.Errorf("first message %+v", r.Messages[0])
+	}
+	if b := r.Messages[1].Body.(string); !strings.HasPrefix(b, "declined [masked:pan] xxx") || !strings.HasSuffix(b, "...[cut 82 bytes]") {
+		t.Errorf("long body %q", b)
+	}
+
+	res = call(t, cs, "fail", nil)
+	if !res.IsError || strings.Contains(text(res), "jane@") || !strings.Contains(text(res), "[masked:email]") {
+		t.Fatalf("error %s", text(res))
+	}
+
+	es := entries(t, &log)
+	if len(es) != 2 {
+		t.Fatalf("%d entries", len(es))
+	}
+	// card_number and cvv by the tool, the email and the PAN by Add.
+	if es[0].Masked != 4 || es[0].Rows != 2 {
+		t.Errorf("entry %+v", es[0])
+	}
+	if es[1].Masked != 1 || strings.Contains(es[1].Error, "jane@") {
+		t.Errorf("error entry %+v", es[1])
+	}
+}
+
+func TestCut(t *testing.T) {
+	for _, tc := range []struct{ in, n, keep, dropped int }{{3, 5, 3, 0}, {5, 5, 5, 0}, {7, 5, 5, 2}, {0, 5, 0, 0}} {
+		rows, dropped := Cut(make([]int, tc.in), tc.n)
+		if len(rows) != tc.keep || dropped != tc.dropped {
+			t.Errorf("Cut(%d, %d) = %d, %d", tc.in, tc.n, len(rows), dropped)
+		}
+	}
+	if got := cut("abcdef", 3); got != "abc...[cut 3 bytes]" {
+		t.Errorf("cut %q", got)
+	}
+	if got := cut("a\u00e9", 2); got != "a...[cut 2 bytes]" {
+		t.Errorf("cut splits a character: %q", got)
 	}
 }

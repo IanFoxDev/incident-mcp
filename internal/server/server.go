@@ -1,18 +1,22 @@
 // Package server is the MCP server: every tool goes through Add, which bounds the
-// call, records it in the audit log and marks it read-only for the client.
+// call, masks its result, records it in the audit log and marks it read-only for
+// the client.
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ianfoxdev/incident-mcp/internal/audit"
 	"github.com/ianfoxdev/incident-mcp/internal/config"
+	"github.com/ianfoxdev/incident-mcp/internal/mask"
 )
 
 // instructions are sent to the client when it connects; most clients put them in
@@ -37,17 +41,19 @@ type Source struct {
 type Server struct {
 	mcp     *mcp.Server
 	audit   *audit.Log
+	mask    *mask.Masker
 	limits  config.Limits
 	sources []Source
 }
 
 // New builds a server with the sources tool. Sources register their own tools
 // with Add.
-func New(version string, limits config.Limits, log *audit.Log, sources []Source) *Server {
+func New(version string, limits config.Limits, log *audit.Log, m *mask.Masker, sources []Source) *Server {
 	s := &Server{
 		mcp: mcp.NewServer(&mcp.Implementation{Name: "incident-mcp", Version: version},
 			&mcp.ServerOptions{Instructions: instructions}),
 		audit:   log,
+		mask:    m,
 		limits:  limits,
 		sources: sources,
 	}
@@ -61,16 +67,36 @@ func New(version string, limits config.Limits, log *audit.Log, sources []Source)
 // MCP returns the server to run on a transport.
 func (s *Server) MCP() *mcp.Server { return s.mcp }
 
+// Masker is for tools that read payloads with keys, such as message bodies and
+// span attributes: Add masks every string of a result as text, but only the tool
+// knows which strings were JSON with keys like card_number.
+func (s *Server) Masker() *mask.Masker { return s.mask }
+
+// Limits are the caps a tool applies while it reads, such as LIMIT in a query.
+func (s *Server) Limits() config.Limits { return s.limits }
+
+// Cut keeps the first n rows and says how many it dropped, for a result to tell
+// the agent it was cut.
+func Cut[T any](rows []T, n int) ([]T, int) {
+	if len(rows) <= n {
+		return rows, 0
+	}
+	return rows[:n], len(rows) - n
+}
+
 // Counted is implemented by results that hold rows or masked values, so the audit
-// log can say how much the agent got.
+// log can say how much the agent got. Masked counts what the tool masked itself;
+// Add adds what it masked on top.
 type Counted interface {
 	Rows() int
 	Masked() int
 }
 
 // Add registers a tool. The handler gets a context that ends after the call's
-// timeout. Its result is refused when it is larger than the byte limit, and is
-// returned only after the call is recorded in the audit log.
+// timeout. Every string in its result, and its error, is masked as text and cut
+// to the text limit, whatever the tool did itself. The result is refused when it
+// is larger than the byte limit, and is returned only after the call is recorded
+// in the audit log.
 func Add[In, Out any](s *Server, t *mcp.Tool, h func(context.Context, In) (Out, error)) {
 	no := false
 	t.Annotations = &mcp.ToolAnnotations{
@@ -87,10 +113,25 @@ func Add[In, Out any](s *Server, t *mcp.Tool, h func(context.Context, In) (Out, 
 		out, err := h(ctx, in)
 		e := audit.Entry{Time: start.UTC(), Client: client(req), Tool: t.Name, Args: req.Params.Arguments}
 		if err == nil {
+			// Counts come from the tool's own value: the cleaned copy goes through
+			// JSON and keeps only exported fields.
+			if c, ok := any(out).(Counted); ok {
+				e.Rows, e.Masked = c.Rows(), c.Masked()
+			}
+			var n int
+			out, n, err = clean(s, out)
+			e.Masked += n
+		}
+		if err == nil {
 			err = s.measure(&e, out)
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("%s took longer than the limit of %s: %w", t.Name, time.Duration(s.limits.Timeout), err)
+			err = fmt.Errorf("%s took longer than the limit of %s", t.Name, time.Duration(s.limits.Timeout))
+		}
+		if err != nil {
+			msg, n := s.mask.Text(err.Error())
+			err = errors.New(msg)
+			e.Masked += n
 		}
 		e.DurationMS = time.Since(start).Milliseconds()
 		if err != nil {
@@ -108,16 +149,73 @@ func Add[In, Out any](s *Server, t *mcp.Tool, h func(context.Context, In) (Out, 
 	})
 }
 
-// measure fills the entry's counts and checks the result against the byte limit.
+// clean masks every string in out as text and cuts it to the text limit. It goes
+// through JSON, so it sees every string the agent will, and returns a value of
+// the same type, so the result still fits the tool's output schema.
+func clean[Out any](s *Server, out Out) (Out, int, error) {
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return out, 0, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var tree any
+	if err := dec.Decode(&tree); err != nil {
+		return out, 0, err
+	}
+	n := 0
+	tree = eachString(tree, func(v string) string {
+		v, c := s.mask.Text(v)
+		n += c
+		return cut(v, s.limits.Text)
+	})
+	if raw, err = json.Marshal(tree); err != nil {
+		return out, 0, err
+	}
+	var clean Out
+	if err := json.Unmarshal(raw, &clean); err != nil {
+		return out, 0, err
+	}
+	return clean, n, nil
+}
+
+// eachString applies f to every string in a decoded JSON value, keys aside.
+func eachString(v any, f func(string) string) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, x := range v {
+			v[k] = eachString(x, f)
+		}
+	case []any:
+		for i, x := range v {
+			v[i] = eachString(x, f)
+		}
+	case string:
+		return f(v)
+	}
+	return v
+}
+
+// cut shortens s to at most n bytes on a character boundary and says how much
+// was dropped.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	i := n
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return fmt.Sprintf("%s...[cut %d bytes]", s[:i], len(s)-i)
+}
+
+// measure fills the entry's size and checks the result against the byte limit.
 func (s *Server) measure(e *audit.Entry, out any) error {
 	raw, err := json.Marshal(out)
 	if err != nil {
 		return err
 	}
 	e.Bytes = len(raw)
-	if c, ok := out.(Counted); ok {
-		e.Rows, e.Masked = c.Rows(), c.Masked()
-	}
 	if e.Bytes > s.limits.Bytes {
 		return fmt.Errorf("result is %d bytes, over the limit of %d: narrow the window or ask for fewer rows", e.Bytes, s.limits.Bytes)
 	}
