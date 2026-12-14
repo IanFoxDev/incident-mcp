@@ -28,11 +28,13 @@ privilege. There is no setting that skips a check.
   full list is in [docs/postgres.md](../postgres.md). Every query also runs in a `READ ONLY` transaction with a
   `statement_timeout`, so a function with side effects cannot write either.
 - **Kafka.** Messages are read by assigning partitions, without a consumer group:
-  nothing is committed and no group appears on the broker. The server's Kafka
-  client exposes only describe, list and fetch calls; a test checks that the group
-  list and the committed offsets are the same before and after every tool. Brokers
-  do not let a client list its own ACLs in general, so the recommended ACLs are
-  documented rather than checked.
+  nothing is committed and no group appears on the broker. Every request the
+  client sends is watched: one that is not a describe, list or fetch fails every
+  later call. A test checks that the group list and the committed offsets are the
+  same before and after every tool. The broker reports what the principal may do
+  on each topic; write, delete or alter is reported in `sources` but does not stop
+  the start, because a cluster without an authorizer allows every client
+  everything. See [docs/kafka.md](../kafka.md).
 - **Loki and Tempo.** Only GET requests to their query endpoints.
 
 `incident-mcp check` runs the same checks and prints what passed, so an operator can
