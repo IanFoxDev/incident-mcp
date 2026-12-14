@@ -1,0 +1,107 @@
+// Command incident-mcp is an MCP server that lets an AI agent read production
+// systems during an incident, and nothing more.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ianfoxdev/incident-mcp/internal/audit"
+	"github.com/ianfoxdev/incident-mcp/internal/config"
+	"github.com/ianfoxdev/incident-mcp/internal/server"
+)
+
+// version is set at build time with -ldflags "-X main.version=v0.1.0".
+var version = "dev"
+
+const usage = `incident-mcp: read-only MCP server for incident triage
+
+Usage:
+  incident-mcp serve [-config FILE]   serve MCP over stdio
+  incident-mcp check [-config FILE]   load the config, run the start checks, print what passed
+  incident-mcp version
+
+FILE defaults to $INCIDENT_MCP_CONFIG. Without a file the server starts with no
+sources and the default limits.
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "version":
+		fmt.Fprintln(stdout, version)
+		return 0
+	case "serve", "check":
+	default:
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", os.Getenv("INCIDENT_MCP_CONFIG"), "configuration file")
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
+		return 2
+	}
+	cfg := &config.Config{Limits: config.Defaults}
+	if *path != "" {
+		var err error
+		if cfg, err = config.Load(*path); err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+	}
+	// Sources are opened and checked here; a source that fails its checks stops the
+	// start, see docs/adr/0001-read-only-is-checked-not-configured.md.
+	var sources []server.Source
+
+	if args[0] == "check" {
+		printChecks(stdout, sources)
+		return 0
+	}
+
+	log, err := audit.Open(cfg.Audit.File)
+	if err != nil {
+		fmt.Fprintln(stderr, "incident-mcp:", err)
+		return 1
+	}
+	defer func() { _ = log.Close() }()
+	s := server.New(version, cfg.Limits, log, sources)
+	// Over stdio, stdout carries the protocol: nothing else may be written to it.
+	if err := s.MCP().Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(stderr, "incident-mcp:", err)
+		return 1
+	}
+	return 0
+}
+
+func printChecks(w io.Writer, sources []server.Source) {
+	if len(sources) == 0 {
+		fmt.Fprintln(w, "no sources configured")
+		return
+	}
+	for _, s := range sources {
+		fmt.Fprintf(w, "%s (%s)\n", s.Name, s.Kind)
+		for _, c := range s.Checks {
+			fmt.Fprintf(w, "  ok  %s\n", c)
+		}
+	}
+}
