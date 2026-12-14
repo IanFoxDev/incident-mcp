@@ -41,6 +41,28 @@ func TestCommands(t *testing.T) {
 	}
 }
 
+// TestCheckRefusesSuperuser runs check against the test database as its
+// superuser, which must stop the start.
+func TestCheckRefusesSuperuser(t *testing.T) {
+	url := os.Getenv("INCIDENT_MCP_TEST_PG")
+	if url == "" {
+		if os.Getenv("INCIDENT_MCP_REQUIRE_DB") != "" {
+			t.Fatal("INCIDENT_MCP_TEST_PG is not set")
+		}
+		t.Skip("INCIDENT_MCP_TEST_PG is not set")
+	}
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfg, []byte("postgres:\n  - name: main\n    url: ${TEST_PG}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_PG", url)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"check", "-config", cfg}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "postgres main") || !strings.Contains(stderr.String(), "is a superuser") {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
 // TestServeOverStdio builds the binary and talks to it the way Claude Code does:
 // a child process, MCP on stdin and stdout, the audit log on stderr.
 func TestServeOverStdio(t *testing.T) {

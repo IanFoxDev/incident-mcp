@@ -1,9 +1,20 @@
 LINT_IMAGE := golangci/golangci-lint:v2.14.0
 
-.PHONY: test vet fmt lint build check
+.PHONY: test test-pg vet fmt lint build check
 
 test:
 	go test -race ./...
+
+# test-pg runs the PostgreSQL tests against a throwaway server: PG=14 to 18.
+PG ?= 18
+test-pg:
+	docker rm -f incident-mcp-test-pg >/dev/null 2>&1 || true
+	docker run -d --name incident-mcp-test-pg -p 55432:5432 -e POSTGRES_PASSWORD=postgres postgres:$(PG) \
+		-c shared_preload_libraries=pg_stat_statements -c compute_query_id=on >/dev/null
+	until docker exec incident-mcp-test-pg pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do sleep 1; done
+	INCIDENT_MCP_REQUIRE_DB=1 INCIDENT_MCP_TEST_PG=postgres://postgres:postgres@127.0.0.1:55432/postgres \
+		go test -race -count=1 ./internal/postgres ./cmd/...; \
+		status=$$?; docker rm -f incident-mcp-test-pg >/dev/null; exit $$status
 
 vet:
 	go vet ./...

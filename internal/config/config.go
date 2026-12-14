@@ -22,6 +22,18 @@ type Config struct {
 	Limits Limits `yaml:"limits"`
 	// Masking adds keys and patterns to the built-in rules, which stay on.
 	Masking mask.Rules `yaml:"masking"`
+	// Postgres are the databases to read. Each is a source with its own name.
+	Postgres []Postgres `yaml:"postgres"`
+}
+
+// Postgres is one database. Its role is checked at start and must not be able to
+// write; see docs/postgres.md for how to create one.
+type Postgres struct {
+	// Name is what the agent passes as source, such as "orders".
+	Name string `yaml:"name"`
+	// URL is a connection URL; put the password in an environment variable:
+	// postgres://incident_ro:${PG_PASSWORD}@db:5432/orders.
+	URL string `yaml:"url"`
 }
 
 // Audit says where the log of tool calls goes.
@@ -74,6 +86,8 @@ func Load(path string) (*Config, error) {
 	return c, nil
 }
 
+var sourceName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+
 var variable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // Parse reads a configuration from YAML. ${NAME} is replaced with the environment
@@ -116,6 +130,18 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if _, err := mask.New(c.Masking); err != nil {
 		return nil, err
+	}
+	seen := map[string]bool{}
+	for i, p := range c.Postgres {
+		switch {
+		case !sourceName.MatchString(p.Name):
+			return nil, fmt.Errorf("postgres %d: name %q must be lower case letters, digits, _ and -", i+1, p.Name)
+		case seen[p.Name]:
+			return nil, fmt.Errorf("postgres %d: name %q is used twice", i+1, p.Name)
+		case p.URL == "":
+			return nil, fmt.Errorf("postgres %s: url is empty", p.Name)
+		}
+		seen[p.Name] = true
 	}
 	return c, nil
 }

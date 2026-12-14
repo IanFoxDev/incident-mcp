@@ -17,6 +17,7 @@ import (
 	"github.com/ianfoxdev/incident-mcp/internal/audit"
 	"github.com/ianfoxdev/incident-mcp/internal/config"
 	"github.com/ianfoxdev/incident-mcp/internal/mask"
+	"github.com/ianfoxdev/incident-mcp/internal/postgres"
 	"github.com/ianfoxdev/incident-mcp/internal/server"
 )
 
@@ -75,9 +76,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "incident-mcp:", err)
 		return 1
 	}
-	// Sources are opened and checked here; a source that fails its checks stops the
-	// start, see docs/adr/0001-read-only-is-checked-not-configured.md.
+	// A source that fails its checks stops the start, see
+	// docs/adr/0001-read-only-is-checked-not-configured.md.
 	var sources []server.Source
+	var dbs []*postgres.DB
+	defer func() {
+		for _, d := range dbs {
+			d.Close()
+		}
+	}()
+	for _, p := range cfg.Postgres {
+		d, err := postgres.Open(ctx, p.Name, p.URL)
+		if err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		dbs = append(dbs, d)
+		sources = append(sources, server.Source{Name: d.Name, Kind: "postgres", Checks: d.Checks(), Notes: d.Notes()})
+	}
 
 	if args[0] == "check" {
 		printChecks(stdout, sources)
@@ -91,6 +107,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = log.Close() }()
 	s := server.New(version, cfg.Limits, log, masker, sources)
+	postgres.Register(s, dbs)
 	// Over stdio, stdout carries the protocol: nothing else may be written to it.
 	if err := s.MCP().Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "incident-mcp:", err)
@@ -107,7 +124,10 @@ func printChecks(w io.Writer, sources []server.Source) {
 	for _, s := range sources {
 		fmt.Fprintf(w, "%s (%s)\n", s.Name, s.Kind)
 		for _, c := range s.Checks {
-			fmt.Fprintf(w, "  ok  %s\n", c)
+			fmt.Fprintf(w, "  ok    %s\n", c)
+		}
+		for _, n := range s.Notes {
+			fmt.Fprintf(w, "  note  %s\n", n)
 		}
 	}
 }

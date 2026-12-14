@@ -45,6 +45,20 @@ limits:
 	}
 }
 
+func TestPostgres(t *testing.T) {
+	c, err := Parse([]byte(`
+postgres:
+  - name: orders
+    url: postgres://incident_ro:${PG_PASSWORD}@db:5432/orders
+`), env(map[string]string{"PG_PASSWORD": "s3cret"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Postgres) != 1 || c.Postgres[0].URL != "postgres://incident_ro:s3cret@db:5432/orders" {
+		t.Fatalf("postgres %+v", c.Postgres)
+	}
+}
+
 func TestMasking(t *testing.T) {
 	c, err := Parse([]byte(`
 masking:
@@ -68,6 +82,9 @@ func TestErrors(t *testing.T) {
 		"bad duration":    {"limits:\n  timeout: soon\n", "not a duration"},
 		"negative limit":  {"limits:\n  rows: -1\n", "negative"},
 		"unknown section": {"mysql:\n  dsn: x\n", "mysql"},
+		"no source name":  {"postgres:\n  - url: postgres://x\n", "name"},
+		"same name twice": {"postgres:\n  - {name: a, url: postgres://x}\n  - {name: a, url: postgres://y}\n", "used twice"},
+		"empty url":       {"postgres:\n  - name: a\n", "url is empty"},
 		"bad pattern":     {"masking:\n  patterns:\n    - name: acc\n      regexp: '('\n", "masking pattern acc"},
 	} {
 		t.Run(name, func(t *testing.T) {
