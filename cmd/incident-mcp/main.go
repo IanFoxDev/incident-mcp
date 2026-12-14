@@ -31,6 +31,9 @@ const usage = `incident-mcp: read-only MCP server for incident triage
 
 Usage:
   incident-mcp serve [-config FILE]   serve MCP over stdio
+  incident-mcp serve -http [-config FILE]
+                                      serve MCP at http://LISTEN/mcp to clients with a
+                                      token from the config, and /healthz
   incident-mcp check [-config FILE]   load the config, run the start checks, print what passed
   incident-mcp version
 
@@ -63,6 +66,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", os.Getenv("INCIDENT_MCP_CONFIG"), "configuration file")
+	overHTTP := fs.Bool("http", false, "serve MCP over HTTP with bearer tokens instead of stdio")
 	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 {
 		return 2
 	}
@@ -149,6 +153,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	kafka.Register(s, clusters)
 	loki.Register(s, logs)
 	tempo.Register(s, traces)
+	if *overHTTP {
+		if err := serveHTTP(ctx, s, cfg.HTTPServer, log, stderr); err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		return 0
+	}
 	// Over stdio, stdout carries the protocol: nothing else may be written to it.
 	if err := s.MCP().Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "incident-mcp:", err)

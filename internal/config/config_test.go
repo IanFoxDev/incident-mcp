@@ -105,6 +105,21 @@ limits:
 	}
 }
 
+func TestHTTPServer(t *testing.T) {
+	c, err := Parse([]byte(`
+http:
+  tokens:
+    - name: oncall-claude
+      token: ${TOKEN}
+`), env(map[string]string{"TOKEN": "0123456789abcdef0123456789abcdef"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HTTPServer.Listen != ":8080" || c.HTTPServer.Tokens[0].Name != "oncall-claude" {
+		t.Fatalf("http %+v", c.HTTPServer)
+	}
+}
+
 func TestMasking(t *testing.T) {
 	c, err := Parse([]byte(`
 masking:
@@ -139,6 +154,8 @@ func TestErrors(t *testing.T) {
 		"tempo name":        {"tempo:\n  - {name: Traces, url: 'http://tempo:3200'}\n", "tempo 1"},
 		"two auths":         {"loki:\n  - {name: logs, url: 'http://l', bearer_token: t, username: u}\n", "not both"},
 		"negative window":   {"limits:\n  window: -1h\n", "negative"},
+		"short token":       {"http:\n  tokens:\n    - {name: oncall, token: abc}\n", "shorter than 32"},
+		"same token":        {"http:\n  tokens:\n    - {name: a, token: 0123456789abcdef0123456789abcdef}\n    - {name: b, token: 0123456789abcdef0123456789abcdef}\n", "same token"},
 		"bad pattern":       {"masking:\n  patterns:\n    - name: acc\n      regexp: '('\n", "masking pattern acc"},
 	} {
 		t.Run(name, func(t *testing.T) {

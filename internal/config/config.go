@@ -33,7 +33,29 @@ type Config struct {
 	Loki []Loki `yaml:"loki"`
 	// Tempo are the trace stores to read.
 	Tempo []HTTP `yaml:"tempo"`
+	// HTTPServer is how serve -http listens.
+	HTTPServer HTTPServer `yaml:"http"`
 }
+
+// HTTPServer is the streamable HTTP transport, for running the server next to
+// the systems it reads instead of on a laptop.
+type HTTPServer struct {
+	// Listen is the address, ":8080" by default.
+	Listen string `yaml:"listen"`
+	// Tokens are the bearer tokens a client may present. The name of the token
+	// is the client in the audit log, so give each person or agent its own.
+	Tokens []Token `yaml:"tokens"`
+}
+
+// Token is one client's bearer token.
+type Token struct {
+	Name  string `yaml:"name"`
+	Token string `yaml:"token"`
+}
+
+// MinTokenLength is the shortest token accepted: 32 characters, such as the
+// output of openssl rand -hex 16.
+const MinTokenLength = 32
 
 // HTTP is a source read over HTTP, such as Loki or Tempo.
 type HTTP struct {
@@ -188,6 +210,23 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 	}
 	if _, err := mask.New(c.Masking); err != nil {
 		return nil, err
+	}
+	if c.HTTPServer.Listen == "" {
+		c.HTTPServer.Listen = ":8080"
+	}
+	names, values := map[string]bool{}, map[string]bool{}
+	for i, t := range c.HTTPServer.Tokens {
+		switch {
+		case !sourceName.MatchString(t.Name):
+			return nil, fmt.Errorf("http token %d: name %q must be lower case letters, digits, _ and -", i+1, t.Name)
+		case names[t.Name]:
+			return nil, fmt.Errorf("http token %d: name %q is used twice", i+1, t.Name)
+		case len(t.Token) < MinTokenLength:
+			return nil, fmt.Errorf("http token %s: shorter than %d characters", t.Name, MinTokenLength)
+		case values[t.Token]:
+			return nil, fmt.Errorf("http token %s: the same token as another, so the audit log could not tell them apart", t.Name)
+		}
+		names[t.Name], values[t.Token] = true, true
 	}
 	seen := map[string]bool{}
 	for i, k := range c.Kafka {

@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,6 +36,7 @@ func TestCommands(t *testing.T) {
 		"check":      {[]string{"check"}, 0, "no sources configured", ""},
 		"bad config": {[]string{"check", "-config", bad}, 1, "", "bad.yaml"},
 		"no file":    {[]string{"serve", "-config", filepath.Join(dir, "none.yaml")}, 1, "", "none.yaml"},
+		"no tokens":  {[]string{"serve", "-http"}, 1, "", "at least one token"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -106,5 +113,85 @@ func TestServeOverStdio(t *testing.T) {
 	var e struct{ Tool, Client string }
 	if err := json.Unmarshal(raw, &e); err != nil || e.Tool != "sources" || e.Client != "stdio" {
 		t.Fatalf("audit log %q: %v", raw, err)
+	}
+}
+
+// bearer adds a token to every request.
+type bearer struct{ token string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.token)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestServeOverHTTP(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls.jsonl")
+	cfg := filepath.Join(dir, "config.yaml")
+	const token = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("audit:\n  file: %s\nhttp:\n  listen: %s\n  tokens:\n    - {name: oncall, token: %s}\n", calls, addr, token)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan int)
+	go func() { done <- run(ctx, []string{"serve", "-http", "-config", cfg}, io.Discard, io.Discard) }()
+	base := "http://" + addr
+	for range 100 {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/healthz", nil)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	for name, header := range map[string]string{"none": "", "wrong": "Bearer " + strings.Repeat("x", 32)} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/mcp", strings.NewReader("{}"))
+		if header != "" {
+			req.Header.Set("Authorization", header)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s token: %d", name, resp.StatusCode)
+		}
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "oncall-agent", Version: "1.0"}, nil)
+	cs, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "sources"})
+	if err != nil || res.IsError {
+		t.Fatal(err, res)
+	}
+	_ = cs.Close()
+	cancel()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+
+	raw, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"client":"unknown"`) || !strings.Contains(lines[0], "unknown bearer token") {
+		t.Fatalf("audit log:\n%s", raw)
+	}
+	var e struct{ Client, Agent, Tool string }
+	if err := json.Unmarshal([]byte(lines[1]), &e); err != nil || e.Client != "oncall" || e.Agent != "oncall-agent 1.0" || e.Tool != "sources" {
+		t.Fatalf("entry %s", lines[1])
 	}
 }
