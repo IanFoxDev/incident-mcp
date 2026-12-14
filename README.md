@@ -7,8 +7,10 @@ Status: in development, nothing released yet. See [docs/adr](docs/adr) for the
 decisions made so far, [docs/masking.md](docs/masking.md) for what is masked
 before the agent sees it, [docs/postgres.md](docs/postgres.md) for the
 PostgreSQL tools and the role they need, [docs/kafka.md](docs/kafka.md) for
-the Kafka tools and their ACLs, and [docs/logs-and-traces.md](docs/logs-and-traces.md)
-for Loki and Tempo.
+the Kafka tools and their ACLs, [docs/logs-and-traces.md](docs/logs-and-traces.md)
+for Loki and Tempo, [docs/snapshot.md](docs/snapshot.md) for the call that reads
+them all at once, and [docs/serving.md](docs/serving.md) for stdio, HTTP with
+tokens and the audit log.
 
 ## License
 
