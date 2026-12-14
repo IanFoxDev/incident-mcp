@@ -23,7 +23,9 @@ privilege. There is no setting that skips a check.
 
 - **PostgreSQL.** The role is not a superuser and does not bypass row security. It
   has no INSERT, UPDATE, DELETE or TRUNCATE on any table, and no CREATE on any
-  schema of the database. Every query also runs in a `READ ONLY` transaction with a
+  schema of the database. It is in no predefined role that writes, locks or
+  cancels queries, and cannot SET ROLE to a role these checks do not cover. The
+  full list is in [docs/postgres.md](../postgres.md). Every query also runs in a `READ ONLY` transaction with a
   `statement_timeout`, so a function with side effects cannot write either.
 - **Kafka.** Messages are read by assigning partitions, without a consumer group:
   nothing is committed and no group appears on the broker. The server's Kafka
