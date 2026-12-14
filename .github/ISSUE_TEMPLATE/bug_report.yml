@@ -1,0 +1,30 @@
+name: Bug report
+description: a tool returns something wrong, fails on a valid source, or masks too much or too little
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: incident-mcp version (incident-mcp version)
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: The source and its version (PostgreSQL 17, Kafka 4.1, Loki 3.5, Tempo 2.8, ...)
+    validations:
+      required: true
+  - type: textarea
+    id: call
+    attributes:
+      label: The tool and its arguments, from the audit log
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What came back and what you expected
+      description: Replace real names, ids and anything personal before pasting a result.
+    validations:
+      required: true

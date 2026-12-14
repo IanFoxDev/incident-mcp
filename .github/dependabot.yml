@@ -3,6 +3,9 @@ updates:
   - package-ecosystem: gomod
     directory: /
     schedule: { interval: weekly }
+  - package-ecosystem: gomod
+    directory: /examples/incident-lab/orders
+    schedule: { interval: monthly }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

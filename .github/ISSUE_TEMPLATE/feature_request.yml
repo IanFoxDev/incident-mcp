@@ -1,0 +1,18 @@
+name: Tool or source request
+description: something the agent needs during an incident that no tool gives
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: incident
+    attributes:
+      label: The incident
+      description: What broke, and what a person on call looked at to find the cause.
+    validations:
+      required: true
+  - type: textarea
+    id: read
+    attributes:
+      label: What the tool would read
+      description: The query, API or view, and why it cannot change anything.
+    validations:
+      required: true
