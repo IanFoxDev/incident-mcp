@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- `sources` and `incident_snapshot`, which reads every configured source at once.
+- PostgreSQL: `pg_activity`, `pg_blocking`, `pg_top_statements`, `pg_explain`;
+  a role that can write is refused at start.
+- Kafka: `kafka_topics`, `kafka_lag`, `kafka_peek` for the topics the config
+  lists; the client can send only read requests.
+- Loki and Tempo: `logs_errors`, `logs_query`, `trace_get`, over a GET-only client.
+- Masking of card numbers, emails, tokens and secrets in every result, with
+  keys and patterns of your own.
+- An audit log of every call with the client and the agent.
+- stdio, and streamable HTTP with a bearer token per client.
+- The incident lab: an orders service that breaks in four ways, with
+  end-to-end tests through MCP.
+
+[Unreleased]: https://github.com/IanFoxDev/incident-mcp/commits/master
