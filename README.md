@@ -95,7 +95,7 @@ audit log.
 
 ## Status
 
-Not released yet; v0.1.0 is next. Until 1.0 a minor version may change tool
+v0.1. Until 1.0 a minor version may change tool
 names, results or the configuration; such changes are marked **BREAKING** in the
 [CHANGELOG](CHANGELOG.md).
 
