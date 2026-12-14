@@ -35,6 +35,8 @@ Usage:
                                       serve MCP at http://LISTEN/mcp to clients with a
                                       token from the config, and /healthz
   incident-mcp check [-config FILE]   load the config, run the start checks, print what passed
+  incident-mcp healthcheck [-url URL]  exit 0 when URL answers 200, for container
+                                      health checks (default http://127.0.0.1:8080/healthz)
   incident-mcp version
 
 FILE defaults to $INCIDENT_MCP_CONFIG. Without a file the server starts with no
@@ -57,6 +59,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
+	case "healthcheck":
+		return healthcheck(ctx, args[1:], stderr)
 	case "serve", "check":
 	default:
 		fmt.Fprint(stderr, usage)

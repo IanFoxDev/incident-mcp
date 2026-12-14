@@ -177,6 +177,12 @@ func TestServeOverHTTP(t *testing.T) {
 		t.Fatal(err, res)
 	}
 	_ = cs.Close()
+	if code := run(t.Context(), []string{"healthcheck", "-url", base + "/healthz"}, io.Discard, io.Discard); code != 0 {
+		t.Errorf("healthcheck: %d", code)
+	}
+	if code := run(t.Context(), []string{"healthcheck", "-url", base + "/nothing"}, io.Discard, io.Discard); code != 1 {
+		t.Errorf("healthcheck of a 404: %d", code)
+	}
 	cancel()
 	if code := <-done; code != 0 {
 		t.Fatalf("exit %d", code)
