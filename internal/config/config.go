@@ -12,12 +12,16 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/ianfoxdev/incident-mcp/internal/mask"
 )
 
 // Config is the whole configuration file.
 type Config struct {
 	Audit  Audit  `yaml:"audit"`
 	Limits Limits `yaml:"limits"`
+	// Masking adds keys and patterns to the built-in rules, which stay on.
+	Masking mask.Rules `yaml:"masking"`
 }
 
 // Audit says where the log of tool calls goes.
@@ -34,12 +38,15 @@ type Limits struct {
 	Rows int `yaml:"rows"`
 	// Bytes is the most bytes of JSON one tool returns.
 	Bytes int `yaml:"bytes"`
+	// Text is the most bytes of one string in a result, such as a log line or a
+	// message body; longer ones are cut after masking.
+	Text int `yaml:"text"`
 	// Timeout is how long one tool call may take, including its queries.
 	Timeout Duration `yaml:"timeout"`
 }
 
 // Defaults are used for every limit the file leaves out.
-var Defaults = Limits{Rows: 50, Bytes: 32 << 10, Timeout: Duration(10 * time.Second)}
+var Defaults = Limits{Rows: 50, Bytes: 32 << 10, Text: 2 << 10, Timeout: Duration(10 * time.Second)}
 
 // Duration is a time.Duration written as "10s" or "2m" in YAML.
 type Duration time.Duration
@@ -98,11 +105,17 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 	if c.Limits.Bytes == 0 {
 		c.Limits.Bytes = Defaults.Bytes
 	}
+	if c.Limits.Text == 0 {
+		c.Limits.Text = Defaults.Text
+	}
 	if c.Limits.Timeout == 0 {
 		c.Limits.Timeout = Defaults.Timeout
 	}
-	if c.Limits.Rows < 0 || c.Limits.Bytes < 0 || c.Limits.Timeout < 0 {
+	if c.Limits.Rows < 0 || c.Limits.Bytes < 0 || c.Limits.Text < 0 || c.Limits.Timeout < 0 {
 		return nil, errors.New("limits must not be negative")
+	}
+	if _, err := mask.New(c.Masking); err != nil {
+		return nil, err
 	}
 	return c, nil
 }

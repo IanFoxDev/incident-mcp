@@ -45,6 +45,22 @@ limits:
 	}
 }
 
+func TestMasking(t *testing.T) {
+	c, err := Parse([]byte(`
+masking:
+  keys: [customer_ref]
+  patterns:
+    - name: account
+      regexp: 'ACC-\d{8}'
+`), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Masking.Keys) != 1 || c.Masking.Patterns[0].Regexp != `ACC-\d{8}` {
+		t.Fatalf("masking %+v", c.Masking)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	for name, tc := range map[string]struct{ yaml, want string }{
 		"unset variable":  {"audit:\n  file: ${NOPE}\n", "NOPE"},
@@ -52,6 +68,7 @@ func TestErrors(t *testing.T) {
 		"bad duration":    {"limits:\n  timeout: soon\n", "not a duration"},
 		"negative limit":  {"limits:\n  rows: -1\n", "negative"},
 		"unknown section": {"mysql:\n  dsn: x\n", "mysql"},
+		"bad pattern":     {"masking:\n  patterns:\n    - name: acc\n      regexp: '('\n", "masking pattern acc"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse([]byte(tc.yaml), env(nil))
