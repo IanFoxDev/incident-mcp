@@ -16,6 +16,7 @@ import (
 
 	"github.com/ianfoxdev/incident-mcp/internal/audit"
 	"github.com/ianfoxdev/incident-mcp/internal/config"
+	"github.com/ianfoxdev/incident-mcp/internal/kafka"
 	"github.com/ianfoxdev/incident-mcp/internal/mask"
 	"github.com/ianfoxdev/incident-mcp/internal/postgres"
 	"github.com/ianfoxdev/incident-mcp/internal/server"
@@ -94,6 +95,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		dbs = append(dbs, d)
 		sources = append(sources, server.Source{Name: d.Name, Kind: "postgres", Checks: d.Checks(), Notes: d.Notes()})
 	}
+	var clusters []*kafka.Cluster
+	defer func() {
+		for _, c := range clusters {
+			c.Close()
+		}
+	}()
+	for _, k := range cfg.Kafka {
+		c, err := kafka.Open(ctx, k)
+		if err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		clusters = append(clusters, c)
+		sources = append(sources, server.Source{Name: c.Name, Kind: "kafka", Checks: c.Checks(), Notes: c.Notes()})
+	}
 
 	if args[0] == "check" {
 		printChecks(stdout, sources)
@@ -108,6 +124,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = log.Close() }()
 	s := server.New(version, cfg.Limits, log, masker, sources)
 	postgres.Register(s, dbs)
+	kafka.Register(s, clusters)
 	// Over stdio, stdout carries the protocol: nothing else may be written to it.
 	if err := s.MCP().Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "incident-mcp:", err)

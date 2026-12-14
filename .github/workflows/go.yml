@@ -50,3 +50,25 @@ jobs:
           docker logs pg
           exit 1
       - run: go test -race ./internal/postgres ./cmd/...
+
+  kafka:
+    runs-on: ubuntu-latest
+    services:
+      kafka:
+        # The image's default config is a single KRaft node advertised as localhost:9092.
+        image: apache/kafka:4.3.1
+        ports: ["9092:9092"]
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
+    env:
+      # Without it the Kafka tests run on an in-memory cluster.
+      INCIDENT_MCP_TEST_KAFKA: localhost:9092
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./internal/kafka
