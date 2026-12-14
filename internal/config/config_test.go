@@ -59,6 +59,27 @@ postgres:
 	}
 }
 
+func TestKafka(t *testing.T) {
+	c, err := Parse([]byte(`
+kafka:
+  - name: events
+    brokers: [kafka-1:9092, kafka-2:9092]
+    tls: true
+    sasl:
+      mechanism: SCRAM-SHA-512
+      username: incident-ro
+      password: ${KAFKA_PASSWORD}
+    peek: ["*.dlq"]
+`), env(map[string]string{"KAFKA_PASSWORD": "s3cret"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := c.Kafka[0]
+	if len(k.Brokers) != 2 || !k.TLS || k.SASL.Password != "s3cret" || k.Peek[0] != "*.dlq" {
+		t.Fatalf("kafka %+v", k)
+	}
+}
+
 func TestMasking(t *testing.T) {
 	c, err := Parse([]byte(`
 masking:
@@ -77,15 +98,19 @@ masking:
 
 func TestErrors(t *testing.T) {
 	for name, tc := range map[string]struct{ yaml, want string }{
-		"unset variable":  {"audit:\n  file: ${NOPE}\n", "NOPE"},
-		"unknown field":   {"limits:\n  row: 5\n", "row"},
-		"bad duration":    {"limits:\n  timeout: soon\n", "not a duration"},
-		"negative limit":  {"limits:\n  rows: -1\n", "negative"},
-		"unknown section": {"mysql:\n  dsn: x\n", "mysql"},
-		"no source name":  {"postgres:\n  - url: postgres://x\n", "name"},
-		"same name twice": {"postgres:\n  - {name: a, url: postgres://x}\n  - {name: a, url: postgres://y}\n", "used twice"},
-		"empty url":       {"postgres:\n  - name: a\n", "url is empty"},
-		"bad pattern":     {"masking:\n  patterns:\n    - name: acc\n      regexp: '('\n", "masking pattern acc"},
+		"unset variable":    {"audit:\n  file: ${NOPE}\n", "NOPE"},
+		"unknown field":     {"limits:\n  row: 5\n", "row"},
+		"bad duration":      {"limits:\n  timeout: soon\n", "not a duration"},
+		"negative limit":    {"limits:\n  rows: -1\n", "negative"},
+		"unknown section":   {"mysql:\n  dsn: x\n", "mysql"},
+		"no source name":    {"postgres:\n  - url: postgres://x\n", "name"},
+		"same name twice":   {"postgres:\n  - {name: a, url: postgres://x}\n  - {name: a, url: postgres://y}\n", "used twice"},
+		"empty url":         {"postgres:\n  - name: a\n", "url is empty"},
+		"no brokers":        {"kafka:\n  - name: events\n", "brokers is empty"},
+		"bad mechanism":     {"kafka:\n  - name: events\n    brokers: [k:9092]\n    sasl: {mechanism: GSSAPI}\n", "GSSAPI"},
+		"bad peek":          {"kafka:\n  - name: events\n    brokers: [k:9092]\n    peek: ['[']\n", "peek pattern"},
+		"name across kinds": {"kafka:\n  - {name: a, brokers: [k:9092]}\npostgres:\n  - {name: a, url: postgres://x}\n", "used twice"},
+		"bad pattern":       {"masking:\n  patterns:\n    - name: acc\n      regexp: '('\n", "masking pattern acc"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Parse([]byte(tc.yaml), env(nil))

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"regexp"
+	"slices"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -24,6 +26,30 @@ type Config struct {
 	Masking mask.Rules `yaml:"masking"`
 	// Postgres are the databases to read. Each is a source with its own name.
 	Postgres []Postgres `yaml:"postgres"`
+	// Kafka are the clusters to read.
+	Kafka []Kafka `yaml:"kafka"`
+}
+
+// Kafka is one cluster. Messages are read without a consumer group; see
+// docs/kafka.md for the ACLs to give the principal.
+type Kafka struct {
+	Name    string   `yaml:"name"`
+	Brokers []string `yaml:"brokers"`
+	// TLS connects with TLS, checked against the system's roots.
+	TLS  bool  `yaml:"tls"`
+	SASL *SASL `yaml:"sasl"`
+	// Peek are the topics kafka_peek may read messages from, as patterns such as
+	// "*.dlq". Without them kafka_peek is off: message bodies are the data most
+	// likely to hold personal data, so reading them is opted into per topic.
+	Peek []string `yaml:"peek"`
+}
+
+// SASL is how a Kafka client authenticates.
+type SASL struct {
+	// Mechanism is PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512.
+	Mechanism string `yaml:"mechanism"`
+	Username  string `yaml:"username"`
+	Password  string `yaml:"password"`
 }
 
 // Postgres is one database. Its role is checked at start and must not be able to
@@ -132,6 +158,24 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 		return nil, err
 	}
 	seen := map[string]bool{}
+	for i, k := range c.Kafka {
+		switch {
+		case !sourceName.MatchString(k.Name):
+			return nil, fmt.Errorf("kafka %d: name %q must be lower case letters, digits, _ and -", i+1, k.Name)
+		case seen[k.Name]:
+			return nil, fmt.Errorf("kafka %d: name %q is used twice", i+1, k.Name)
+		case len(k.Brokers) == 0:
+			return nil, fmt.Errorf("kafka %s: brokers is empty", k.Name)
+		case k.SASL != nil && !slices.Contains([]string{"PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"}, k.SASL.Mechanism):
+			return nil, fmt.Errorf("kafka %s: sasl mechanism %q, use PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512", k.Name, k.SASL.Mechanism)
+		}
+		for _, p := range k.Peek {
+			if _, err := path.Match(p, ""); err != nil {
+				return nil, fmt.Errorf("kafka %s: peek pattern %q: %w", k.Name, p, err)
+			}
+		}
+		seen[k.Name] = true
+	}
 	for i, p := range c.Postgres {
 		switch {
 		case !sourceName.MatchString(p.Name):
