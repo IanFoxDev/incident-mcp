@@ -1,0 +1,19 @@
+# incident-mcp for the lab: every source, served over HTTP to one token.
+postgres:
+  - name: orders
+    url: postgres://incident_ro:incident_ro@postgres:5432/orders
+kafka:
+  - name: events
+    brokers: [kafka:9092]
+    peek: ["*.dlq"]
+loki:
+  - name: logs
+    url: http://loki:3100
+tempo:
+  - name: traces
+    url: http://tempo:3200
+http:
+  listen: ":8080"
+  tokens:
+    - name: lab
+      token: ${LAB_TOKEN}
