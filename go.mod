@@ -6,7 +6,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/twmb/franz-go v1.22.4
-	github.com/twmb/franz-go/pkg/kadm v1.20.0
+	github.com/twmb/franz-go/pkg/kadm v1.20.1
 	github.com/twmb/franz-go/pkg/kfake v0.0.0-20261211165111-71d1224d973d
 	github.com/twmb/franz-go/pkg/kmsg v1.15.3
 	go.yaml.in/yaml/v3 v3.0.6
