@@ -35,7 +35,9 @@ privilege. There is no setting that skips a check.
   on each topic; write, delete or alter is reported in `sources` but does not stop
   the start, because a cluster without an authorizer allows every client
   everything. See [docs/kafka.md](../kafka.md).
-- **Loki and Tempo.** Only GET requests to their query endpoints.
+- **Loki and Tempo.** Only GET requests to their query endpoints. The HTTP
+  client refuses any other method or path before the request leaves, and
+  follows no redirects, so credentials go nowhere else.
 
 `incident-mcp check` runs the same checks and prints what passed, so an operator can
 try credentials before giving the server to an agent. The `sources` tool returns the
