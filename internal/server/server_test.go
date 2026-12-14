@@ -266,3 +266,29 @@ func TestCut(t *testing.T) {
 		t.Errorf("cut splits a character: %q", got)
 	}
 }
+
+type idResult struct {
+	QueryID string   `json:"query_id"`
+	Other   string   `json:"other"`
+	IDs     []string `json:"query_ids"`
+}
+
+func (idResult) IDKeys() []string { return []string{"query_id", "query_ids"} }
+
+func TestIDsAreNotCards(t *testing.T) {
+	s := newServer(t, config.Defaults, audit.New(&bytes.Buffer{}), nil)
+	// -4111111111111111 passes the Luhn check as a card number would.
+	Add(s, &mcp.Tool{Name: "ids"}, func(context.Context, struct{}) (idResult, error) {
+		return idResult{QueryID: "-4111111111111111", Other: "-4111111111111111", IDs: []string{"4111111111111111", "card 4111111111111111"}}, nil
+	})
+	var got idResult
+	if err := json.Unmarshal([]byte(text(call(t, connect(t, s), "ids", nil))), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.QueryID != "-4111111111111111" || got.IDs[0] != "4111111111111111" {
+		t.Errorf("ids masked: %+v", got)
+	}
+	if got.Other != "-[masked:pan]" || got.IDs[1] != "card [masked:pan]" {
+		t.Errorf("not masked: %+v", got)
+	}
+}

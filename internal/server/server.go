@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +36,9 @@ type Source struct {
 	// Checks are what the server verified before it started, such as "role has no
 	// write privileges on any table".
 	Checks []string `json:"checks"`
+	// Notes are what the source cannot do with the access it has, such as "queries
+	// of other roles are hidden".
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Server holds the MCP server and what every tool call needs.
@@ -163,8 +167,17 @@ func clean[Out any](s *Server, out Out) (Out, int, error) {
 	if err := dec.Decode(&tree); err != nil {
 		return out, 0, err
 	}
+	ids := map[string]bool{}
+	if i, ok := any(out).(Identified); ok {
+		for _, k := range i.IDKeys() {
+			ids[k] = true
+		}
+	}
 	n := 0
-	tree = eachString(tree, func(v string) string {
+	tree = eachString(tree, "", func(key, v string) string {
+		if ids[key] && integer.MatchString(v) {
+			return v
+		}
 		v, c := s.mask.Text(v)
 		n += c
 		return cut(v, s.limits.Text)
@@ -179,19 +192,31 @@ func clean[Out any](s *Server, out Out) (Out, int, error) {
 	return clean, n, nil
 }
 
-// eachString applies f to every string in a decoded JSON value, keys aside.
-func eachString(v any, f func(string) string) any {
+// Identified is implemented by results that hold 64-bit identifiers as strings,
+// such as a query_id: JSON numbers that large lose digits in JavaScript clients,
+// and one id in a few dozen looks like a card number. A string under one of these
+// keys is left as it is when it is a whole number, and masked as usual when it is
+// anything else.
+type Identified interface {
+	IDKeys() []string
+}
+
+var integer = regexp.MustCompile(`^-?[0-9]{1,20}$`)
+
+// eachString applies f to every string in a decoded JSON value, with the key it
+// is under; strings in an array get the array's key.
+func eachString(v any, key string, f func(key, v string) string) any {
 	switch v := v.(type) {
 	case map[string]any:
 		for k, x := range v {
-			v[k] = eachString(x, f)
+			v[k] = eachString(x, k, f)
 		}
 	case []any:
 		for i, x := range v {
-			v[i] = eachString(x, f)
+			v[i] = eachString(x, key, f)
 		}
 	case string:
-		return f(v)
+		return f(key, v)
 	}
 	return v
 }
