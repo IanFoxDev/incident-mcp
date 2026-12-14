@@ -1,0 +1,66 @@
+# Configuration
+
+One YAML file, given with `-config` or `$INCIDENT_MCP_CONFIG`. Unknown keys are
+an error. `${NAME}` is replaced with the environment variable `NAME`; an unset
+variable is an error, so a password never turns into an empty string in the
+middle of a URL.
+
+`incident-mcp check -config FILE` loads the file, connects to every source, runs
+the start checks and prints what passed, without serving.
+
+```yaml
+postgres:
+  - name: orders                        # what the agent passes as source
+    url: postgres://incident_ro:${ORDERS_PG_PASSWORD}@db:5432/orders
+
+kafka:
+  - name: events
+    brokers: [kafka-1:9092, kafka-2:9092]
+    tls: true                           # checked against the system's roots
+    sasl:
+      mechanism: SCRAM-SHA-512          # PLAIN, SCRAM-SHA-256, SCRAM-SHA-512
+      username: incident-ro
+      password: ${KAFKA_PASSWORD}
+    peek: ["*.dlq"]                     # topics kafka_peek may read; off without
+
+loki:
+  - name: logs
+    url: http://loki:3100               # a path is kept: https://gateway/loki
+    tenant: prod                        # X-Scope-OrgID
+    bearer_token: ${LOKI_TOKEN}         # or username and password
+    selector: '{service_name=~".+"}'    # streams searched by trace id; this is the default
+
+tempo:
+  - name: traces
+    url: http://tempo:3200
+
+masking:                                # added to the built-in rules, which stay on
+  keys: [customer_ref]
+  patterns:
+    - name: account
+      regexp: '\bACC-\d{8}\b'
+
+limits:                                 # the defaults
+  rows: 50                              # rows, messages or lines per result
+  bytes: 32768                          # bytes of JSON per result
+  text: 2048                            # bytes of one string, cut after masking
+  timeout: 10s                          # one tool call, its queries included
+  window: 1h                            # the longest time range of a log search
+
+audit:
+  file: /var/log/incident-mcp/calls.jsonl   # stderr when left out
+
+http:                                   # only for serve -http
+  listen: ":8080"
+  tokens:
+    - name: oncall-anna                 # the client in the audit log
+      token: ${TOKEN_ONCALL_ANNA}       # 32 characters or more
+```
+
+Source names are lower case letters, digits, `-` and `_`, and unique across all
+kinds. Any section can be left out; a server with no sources still serves
+`sources`.
+
+More on each part: [postgres.md](postgres.md) for the role to create,
+[kafka.md](kafka.md) for ACLs, [logs-and-traces.md](logs-and-traces.md),
+[masking.md](masking.md), [serving.md](serving.md).

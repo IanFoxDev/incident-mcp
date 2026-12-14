@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -164,5 +165,23 @@ func TestErrors(t *testing.T) {
 				t.Fatalf("error %v, want one that mentions %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// The example in docs/config.md is a valid configuration.
+func TestDocsExample(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/config.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(doc), "```yaml\n")
+	example, _, _ := strings.Cut(rest, "```")
+	env := func(string) (string, bool) { return strings.Repeat("s", MinTokenLength), true }
+	c, err := Parse([]byte(example), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Limits != Defaults || len(c.Postgres)+len(c.Kafka)+len(c.Loki)+len(c.Tempo) != 4 || len(c.HTTPServer.Tokens) != 1 {
+		t.Fatalf("%+v", c)
 	}
 }
