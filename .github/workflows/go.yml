@@ -72,3 +72,33 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -race ./internal/kafka
+
+  loki-tempo:
+    runs-on: ubuntu-latest
+    services:
+      loki:
+        image: grafana/loki:3.7.11
+        ports: ["3100:3100"]
+    env:
+      # Without them the Loki and Tempo tests run on fakes built from real answers.
+      INCIDENT_MCP_TEST_LOKI: http://localhost:3100
+      INCIDENT_MCP_TEST_TEMPO: http://localhost:3200
+      INCIDENT_MCP_TEST_OTLP: http://localhost:4318
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Tempo has no default config, so it starts after checkout with ours.
+      - name: start Tempo and wait for both
+        run: |
+          docker run -d --name tempo -p 3200:3200 -p 4318:4318 \
+            -v "$PWD/internal/tempo/testdata/tempo.yaml:/etc/tempo.yaml:ro" \
+            grafana/tempo:3.1.2 -config.file=/etc/tempo.yaml
+          for i in $(seq 1 90); do
+            curl -sf localhost:3200/ready >/dev/null && curl -sf localhost:3100/ready >/dev/null && exit 0
+            sleep 2
+          done
+          docker logs tempo
+          exit 1
+      - run: go test -race -v -run TestLive ./internal/loki ./internal/tempo

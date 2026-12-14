@@ -17,9 +17,11 @@ import (
 	"github.com/ianfoxdev/incident-mcp/internal/audit"
 	"github.com/ianfoxdev/incident-mcp/internal/config"
 	"github.com/ianfoxdev/incident-mcp/internal/kafka"
+	"github.com/ianfoxdev/incident-mcp/internal/loki"
 	"github.com/ianfoxdev/incident-mcp/internal/mask"
 	"github.com/ianfoxdev/incident-mcp/internal/postgres"
 	"github.com/ianfoxdev/incident-mcp/internal/server"
+	"github.com/ianfoxdev/incident-mcp/internal/tempo"
 )
 
 // version is set at build time with -ldflags "-X main.version=v0.1.0".
@@ -110,6 +112,26 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		clusters = append(clusters, c)
 		sources = append(sources, server.Source{Name: c.Name, Kind: "kafka", Checks: c.Checks(), Notes: c.Notes()})
 	}
+	var logs []*loki.Store
+	for _, l := range cfg.Loki {
+		s, err := loki.Open(ctx, l)
+		if err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		logs = append(logs, s)
+		sources = append(sources, server.Source{Name: s.Name, Kind: "loki", Checks: s.Checks()})
+	}
+	var traces []*tempo.Store
+	for _, h := range cfg.Tempo {
+		s, err := tempo.Open(ctx, h)
+		if err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		traces = append(traces, s)
+		sources = append(sources, server.Source{Name: s.Name, Kind: "tempo", Checks: s.Checks()})
+	}
 
 	if args[0] == "check" {
 		printChecks(stdout, sources)
@@ -125,6 +147,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	s := server.New(version, cfg.Limits, log, masker, sources)
 	postgres.Register(s, dbs)
 	kafka.Register(s, clusters)
+	loki.Register(s, logs)
+	tempo.Register(s, traces)
 	// Over stdio, stdout carries the protocol: nothing else may be written to it.
 	if err := s.MCP().Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "incident-mcp:", err)

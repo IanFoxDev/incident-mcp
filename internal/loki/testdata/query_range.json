@@ -1,0 +1,38 @@
+{
+  "status": "success",
+  "data": {
+    "resultType": "streams",
+    "result": [
+      {
+        "stream": {
+          "detected_level": "error",
+          "env": "lab",
+          "service_name": "billing"
+        },
+        "values": [
+          [
+            "1797274742728569000",
+            "level=error msg=\"charge failed: timeout after 900ms\" order_id=43 trace_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          ],
+          [
+            "1797274742728568000",
+            "{\"level\":\"error\",\"msg\":\"charge failed: timeout after 1200ms\",\"order_id\":42,\"email\":\"jane@example.com\",\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}"
+          ]
+        ]
+      },
+      {
+        "stream": {
+          "detected_level": "info",
+          "env": "lab",
+          "service_name": "billing"
+        },
+        "values": [
+          [
+            "1797274742728567000",
+            "{\"level\":\"info\",\"msg\":\"order created\",\"order_id\":42,\"trace_id\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}"
+          ]
+        ]
+      }
+    ]
+  }
+}

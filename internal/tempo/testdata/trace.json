@@ -1,0 +1,147 @@
+{
+    "trace": {
+        "resourceSpans": [
+            {
+                "resource": {
+                    "attributes": [
+                        {
+                            "key": "service.name",
+                            "value": {
+                                "stringValue": "orders-api"
+                            }
+                        }
+                    ]
+                },
+                "scopeSpans": [
+                    {
+                        "scope": {
+                            "name": "t"
+                        },
+                        "spans": [
+                            {
+                                "traceId": "S/kvNXezTaajzpKdDg5HNg==",
+                                "spanId": "APBnqgupArc=",
+                                "name": "POST /orders",
+                                "kind": "SPAN_KIND_SERVER",
+                                "startTimeUnixNano": "1797274743728567000",
+                                "endTimeUnixNano": "1797274745228567000",
+                                "attributes": [
+                                    {
+                                        "key": "user.email",
+                                        "value": {
+                                            "stringValue": "jane@example.com"
+                                        }
+                                    },
+                                    {
+                                        "key": "http.route",
+                                        "value": {
+                                            "stringValue": "/orders"
+                                        }
+                                    }
+                                ],
+                                "status": {}
+                            },
+                            {
+                                "traceId": "S/kvNXezTaajzpKdDg5HNg==",
+                                "spanId": "APBnqgupArg=",
+                                "parentSpanId": "APBnqgupArc=",
+                                "name": "INSERT orders",
+                                "kind": "SPAN_KIND_CLIENT",
+                                "startTimeUnixNano": "1797274743738567000",
+                                "endTimeUnixNano": "1797274743778567000",
+                                "attributes": [
+                                    {
+                                        "key": "db.system",
+                                        "value": {
+                                            "stringValue": "postgresql"
+                                        }
+                                    }
+                                ],
+                                "status": {}
+                            },
+                            {
+                                "traceId": "S/kvNXezTaajzpKdDg5HNg==",
+                                "spanId": "APBnqgupArk=",
+                                "parentSpanId": "APBnqgupArc=",
+                                "name": "publish orders",
+                                "kind": "SPAN_KIND_PRODUCER",
+                                "startTimeUnixNano": "1797274743788567000",
+                                "endTimeUnixNano": "1797274743808567000",
+                                "status": {}
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "resource": {
+                    "attributes": [
+                        {
+                            "key": "service.name",
+                            "value": {
+                                "stringValue": "billing"
+                            }
+                        }
+                    ]
+                },
+                "scopeSpans": [
+                    {
+                        "scope": {
+                            "name": "t"
+                        },
+                        "spans": [
+                            {
+                                "traceId": "S/kvNXezTaajzpKdDg5HNg==",
+                                "spanId": "APBnqgupAsE=",
+                                "parentSpanId": "APBnqgupArk=",
+                                "name": "process orders",
+                                "kind": "SPAN_KIND_CONSUMER",
+                                "startTimeUnixNano": "1797274743828567000",
+                                "endTimeUnixNano": "1797274745218567000",
+                                "events": [
+                                    {
+                                        "timeUnixNano": "1797274745128567000",
+                                        "name": "exception",
+                                        "attributes": [
+                                            {
+                                                "key": "exception.message",
+                                                "value": {
+                                                    "stringValue": "card 4111111111111111 declined"
+                                                }
+                                            }
+                                        ]
+                                    }
+                                ],
+                                "status": {
+                                    "message": "card declined",
+                                    "code": "STATUS_CODE_ERROR"
+                                }
+                            },
+                            {
+                                "traceId": "S/kvNXezTaajzpKdDg5HNg==",
+                                "spanId": "APBnqgupAsI=",
+                                "parentSpanId": "APBnqgupAsE=",
+                                "name": "POST psp /charge",
+                                "kind": "SPAN_KIND_CLIENT",
+                                "startTimeUnixNano": "1797274743848567000",
+                                "endTimeUnixNano": "1797274745148567000",
+                                "attributes": [
+                                    {
+                                        "key": "http.status_code",
+                                        "value": {
+                                            "stringValue": "502"
+                                        }
+                                    }
+                                ],
+                                "status": {}
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+    "metrics": {
+        "inspectedBytes": "22540"
+    }
+}
