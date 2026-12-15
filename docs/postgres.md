@@ -1,8 +1,9 @@
 # PostgreSQL
 
 The server reads statistics views: `pg_stat_activity`, `pg_locks` and
-`pg_stat_statements`. It does not read application tables and does not take SQL
-from the agent (see [ADR 0002](adr/0002-the-agent-writes-no-sql.md)). PostgreSQL
+`pg_stat_statements`. It does not take SQL from the agent (see
+[ADR 0002](adr/0002-the-agent-writes-no-sql.md)); application tables are read
+only through [named queries](named-queries.md) you write. PostgreSQL
 14 to 18 are tested in CI; `pg_explain` needs 16 or later.
 
 ## The role

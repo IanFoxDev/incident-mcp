@@ -25,6 +25,11 @@ left out when only one source of that kind is configured.
 | `pg_top_statements` | `order_by` (`total_time`, `mean_time`, `calls`, `rows`, `shared_blocks_read`), `limit` | the costliest statements from `pg_stat_statements` |
 | `pg_explain` | `query_id` | the generic plan of a statement, without running it (PostgreSQL 16+) |
 
+## Named queries
+
+Tools you define in the configuration, one per query, with the params you
+declare. See [named-queries.md](named-queries.md).
+
 ## MongoDB
 
 | Tool | Arguments | What it returns |

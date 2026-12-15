@@ -12,6 +12,10 @@ All notable changes are listed here. The format follows
   server is refused at start, and the client can send only read commands.
 - MongoDB tools: `mongo_ops`, `mongo_top`, `mongo_replication`,
   `mongo_indexes`, and MongoDB in `incident_snapshot`.
+- Named queries for PostgreSQL: SQL the operator writes in the configuration,
+  each a tool with typed params. At start every query is planned without
+  running it; one that writes, locks rows or reads a table over `max_scan_rows`
+  whole stops the start unless it sets `allow_scan` with the reason.
 
 ## [0.1.0] - 2026-12-14
 

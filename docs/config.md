@@ -12,6 +12,12 @@ the start checks and prints what passed, without serving.
 postgres:
   - name: orders                        # what the agent passes as source
     url: postgres://incident_ro:${ORDERS_PG_PASSWORD}@db:5432/orders
+    queries:                            # tools you write, see named-queries.md
+      - name: find_order
+        description: One order by id, with its status and amount.
+        sql: SELECT id, status, amount, updated_at FROM orders WHERE id = $1
+        params:
+          - {name: order_id, type: int}
 
 kafka:
   - name: events
@@ -66,6 +72,7 @@ kinds. Any section can be left out; a server with no sources still serves
 `sources`.
 
 More on each part: [postgres.md](postgres.md) for the role to create,
+[named-queries.md](named-queries.md) for queries on your own tables,
 [mongodb.md](mongodb.md) for the MongoDB user,
 [kafka.md](kafka.md) for ACLs, [logs-and-traces.md](logs-and-traces.md),
 [masking.md](masking.md), [serving.md](serving.md).

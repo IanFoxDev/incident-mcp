@@ -33,7 +33,7 @@ query is bounded by the time window and the line limit the server enforces.
 
 - The agent cannot look at application tables. A question like "what is the state
   of order 123" is out of scope for v0.1; named queries written by the operator
-  are planned for a later version.
+  came in v0.2, see [0003](0003-named-queries-are-checked-at-start.md).
 - A generic plan can differ from the plan of a particular parameter value. The tool
   says so in its result.
 - Fixed queries are tested against each supported PostgreSQL version in CI, so a
