@@ -163,7 +163,6 @@ func (a *api) lock(ctx context.Context) error {
 			}
 		}()
 	}
-	a.log.WarnContext(ctx, "lab: transaction left open on order 1")
 	return nil
 }
 
@@ -252,7 +251,6 @@ func (a *api) mongoScan(ctx context.Context) {
 			}
 		}()
 	}
-	a.log.WarnContext(ctx, "lab: looking events up by psp_ref")
 }
 
 // reset ends the open transaction and the lookups, and makes billing fast again.
