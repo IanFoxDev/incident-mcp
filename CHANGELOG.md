@@ -16,6 +16,10 @@ All notable changes are listed here. The format follows
   each a tool with typed params. At start every query is planned without
   running it; one that writes, locks rows or reads a table over `max_scan_rows`
   whole stops the start unless it sets `allow_scan` with the reason.
+- Named queries for MongoDB: a find or an aggregate with `{$param: name}`
+  values. At start each is explained; a query that writes, runs JavaScript,
+  scans a collection over `max_scan_docs` or joins without an index stops the
+  start unless it sets `allow_scan`.
 
 ## [0.1.0] - 2026-12-14
 

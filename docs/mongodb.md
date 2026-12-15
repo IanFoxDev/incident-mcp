@@ -48,6 +48,8 @@ The client then watches every command it sends. Only reads are allowed: `find`,
 `serverStatus`, `replSetGetStatus`, listings. If any other command is ever sent,
 every later call to the deployment fails with its name, instead of carrying on.
 
+Queries on your own collections: [named-queries.md](named-queries.md#mongodb).
+
 ## Tools
 
 | Tool | Arguments | What it returns |

@@ -41,6 +41,16 @@ transaction of a role that cannot write, with `statement_timeout` set to the
 call's limit, wrapped in `SELECT * FROM (...) LIMIT n+1`, and its result is
 masked.
 
+MongoDB queries are a find or an aggregate in the same file, with
+`{$param: name}` where a value goes. At start the server refuses stages and
+operators that write or run JavaScript (`$out`, `$merge`, `$where`,
+`$function`, `$accumulator`) and `$changeStream`, runs `explain` with
+placeholder values and refuses a `COLLSCAN` on a collection over
+`max_scan_docs`. A `$lookup` is checked itself, not through the plan: the
+classic engine runs it after the plan, so `explain` does not show how it reads
+the other collection. It must join on a field the other collection has an
+index on.
+
 ## Consequences
 
 - A typo or a missing index shows up when the server starts, in `check` or in
