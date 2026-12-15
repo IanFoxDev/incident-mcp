@@ -5,11 +5,13 @@ it. Use it to see what an agent finds before pointing incident-mcp at real
 systems, and to try changes to incident-mcp itself.
 
 ```
-client -> orders-api -> PostgreSQL
+client -> orders-api -> PostgreSQL "orders"
               |
-              +-> Kafka "orders" -> billing -> PostgreSQL, "psp"
+              +-> Kafka "orders" -> billing -> PostgreSQL "charges", "psp"
                                        |
                                        +-> Kafka "orders.dlq" (orders it cannot read)
+
+both services -> MongoDB "order_events" (one event per thing that happens)
 
 both services -> Loki (logs with trace_id), Tempo (spans; the trace context
                  travels from orders-api to billing in Kafka headers)
@@ -26,6 +28,7 @@ docker compose up -d --build --wait
 | orders-api | http://127.0.0.1:58081 (`LAB_API_PORT`) |
 | incident-mcp | http://127.0.0.1:58080/mcp (`LAB_MCP_PORT`), token `lab-token-0123456789abcdef0123456789` (`LAB_TOKEN`) |
 | PostgreSQL | 127.0.0.1:55433 (`LAB_PG_PORT`), user `postgres`, password `postgres` |
+| MongoDB | inside the network only, user `root`, password `root` |
 
 Connect Claude Code to it:
 
@@ -46,7 +49,15 @@ curl -X POST localhost:58081/_lab/scenario/lock
 | `lag` | the payment provider answers in 1.5 s; 60 orders arrive at once | `kafka_lag`: group `billing` behind and consuming under 1 a second; `logs_errors`: `psp call failed: timeout after <n>ms` |
 | `poison` | an order with `"amount_cents": "twelve"` and a card number in it | `kafka_peek orders.dlq`: the message with the reason in a header, card and email masked; `trace_get`: the span in billing that failed |
 | `slow-query` | orders are looked up by email, which has no index | `pg_top_statements`, then `pg_explain`: `Seq Scan on orders` |
-| `reset` | mends `lock` and `lag` | |
+| `double-charge` | the publish of an order times out and is retried; billing charges the order once per message | `find_order`: two succeeded charges with different PSP references; `order_timeline`: two `charge_succeeded` events; `logs_query` by the `trace_id` in the response: `publish timed out, retrying` |
+| `mongo-scan` | for a minute, order events are looked up by `psp_ref`, which has no index | `mongo_ops`: `COLLSCAN` on `shop.order_events` from `orders-api`, the filter as `{"psp_ref": "?"}`; `mongo_indexes`: no index on `psp_ref` |
+| `reset` | mends `lock`, `lag` and `mongo-scan` | |
+
+`find_order` and `order_timeline` are [named queries](../../docs/named-queries.md)
+in [incident-mcp.yaml](incident-mcp.yaml): the lab's operator wrote them, the
+agent fills in the id. There is no lookup by email among them on purpose:
+`customer_email` has no index, and incident-mcp refuses to start with a query
+that reads 300k rows whole.
 
 Then ask the agent what is wrong. `incident_snapshot` is the place it should
 start; the response to `poison` has a `trace_id` to give it.
@@ -56,7 +67,8 @@ start; the response to `poison` has a `trace_id` to give it.
 `go test` in [e2e](e2e) runs each scenario and asks incident-mcp over HTTP, as
 an agent would: the cause must be found, and the card number and email in the
 poison message must not reach the client. It also checks that incident-mcp
-refuses a PostgreSQL role that can insert. CI runs it on every change.
+refuses a PostgreSQL role that can insert and a named query that reads
+`orders` whole. CI runs it on every change.
 
 ```sh
 make lab lab-test lab-down    # from the repository root
@@ -65,4 +77,5 @@ make lab lab-test lab-down    # from the repository root
 ## What it is not
 
 The service is written to break: a card number in an event, no index on a
-column it searches, a provider call that holds the consumer. Do not copy it.
+column it searches, a provider call that holds the consumer, a charge recorded
+without asking whether the order was charged already. Do not copy it.

@@ -20,6 +20,14 @@ All notable changes are listed here. The format follows
   values. At start each is explained; a query that writes, runs JavaScript,
   scans a collection over `max_scan_docs` or joins without an index stops the
   start unless it sets `allow_scan`.
+- The lab has MongoDB with order events, a `charges` table, the named queries
+  `find_order` and `order_timeline`, and two scenarios: `double-charge` and
+  `mongo-scan`.
+
+### Fixed
+
+- The lab's billing committed offsets of orders it had fetched but not yet
+  charged.
 
 ## [0.1.0] - 2026-12-14
 
