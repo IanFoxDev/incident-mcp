@@ -181,7 +181,23 @@ func TestDocsExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Limits != Defaults || len(c.Postgres)+len(c.Kafka)+len(c.Loki)+len(c.Tempo) != 4 || len(c.HTTPServer.Tokens) != 1 {
+	if c.Limits != Defaults || len(c.Postgres)+len(c.Kafka)+len(c.MongoDB)+len(c.Loki)+len(c.Tempo) != 5 || len(c.HTTPServer.Tokens) != 1 {
 		t.Fatalf("%+v", c)
+	}
+}
+
+func TestMongoDB(t *testing.T) {
+	c, err := Parse([]byte("mongodb:\n  - name: carts\n    uri: mongodb://ro:${P}@db/?authSource=admin\n"), func(string) (string, bool) { return "pw", true })
+	if err != nil || len(c.MongoDB) != 1 || c.MongoDB[0].URI != "mongodb://ro:pw@db/?authSource=admin" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	for yaml, want := range map[string]string{
+		"mongodb:\n  - {name: carts, uri: 'postgres://x'}\n":                                                   "must start with mongodb://",
+		"mongodb:\n  - {name: Carts, uri: 'mongodb://x'}\n":                                                    "lower case",
+		"postgres:\n  - {name: carts, url: 'postgres://x'}\nmongodb:\n  - {name: carts, uri: 'mongodb://x'}\n": "used twice",
+	} {
+		if _, err := Parse([]byte(yaml), func(string) (string, bool) { return "", true }); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", yaml, err)
+		}
 	}
 }

@@ -23,6 +23,10 @@ kafka:
       password: ${KAFKA_PASSWORD}
     peek: ["*.dlq"]                     # topics kafka_peek may read; off without
 
+mongodb:
+  - name: carts
+    uri: mongodb://incident_ro:${CARTS_MONGO_PASSWORD}@db-1,db-2/?replicaSet=rs0&authSource=admin
+
 loki:
   - name: logs
     url: http://loki:3100               # a path is kept: https://gateway/loki
@@ -62,5 +66,6 @@ kinds. Any section can be left out; a server with no sources still serves
 `sources`.
 
 More on each part: [postgres.md](postgres.md) for the role to create,
+[mongodb.md](mongodb.md) for the MongoDB user,
 [kafka.md](kafka.md) for ACLs, [logs-and-traces.md](logs-and-traces.md),
 [masking.md](masking.md), [serving.md](serving.md).

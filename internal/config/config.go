@@ -12,6 +12,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -29,6 +30,8 @@ type Config struct {
 	Postgres []Postgres `yaml:"postgres"`
 	// Kafka are the clusters to read.
 	Kafka []Kafka `yaml:"kafka"`
+	// MongoDB are the deployments to read.
+	MongoDB []MongoDB `yaml:"mongodb"`
 	// Loki are the log stores to read.
 	Loki []Loki `yaml:"loki"`
 	// Tempo are the trace stores to read.
@@ -109,6 +112,17 @@ type Postgres struct {
 	// URL is a connection URL; put the password in an environment variable:
 	// postgres://incident_ro:${PG_PASSWORD}@db:5432/orders.
 	URL string `yaml:"url"`
+}
+
+// MongoDB is one deployment: a replica set, a sharded cluster through mongos,
+// or a single server. Its user is checked at start and must not be able to
+// write anywhere; see docs/mongodb.md for the roles to give it.
+type MongoDB struct {
+	// Name is what the agent passes as source.
+	Name string `yaml:"name"`
+	// URI is a connection string; put the password in an environment variable:
+	// mongodb://incident_ro:${MONGO_PASSWORD}@db-1,db-2/?replicaSet=rs0&authSource=admin.
+	URI string `yaml:"uri"`
 }
 
 // Audit says where the log of tool calls goes.
@@ -282,6 +296,17 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 			return nil, fmt.Errorf("postgres %s: url is empty", p.Name)
 		}
 		seen[p.Name] = true
+	}
+	for i, m := range c.MongoDB {
+		switch {
+		case !sourceName.MatchString(m.Name):
+			return nil, fmt.Errorf("mongodb %d: name %q must be lower case letters, digits, _ and -", i+1, m.Name)
+		case seen[m.Name]:
+			return nil, fmt.Errorf("mongodb %d: name %q is used twice", i+1, m.Name)
+		case !strings.HasPrefix(m.URI, "mongodb://") && !strings.HasPrefix(m.URI, "mongodb+srv://"):
+			return nil, fmt.Errorf("mongodb %s: uri must start with mongodb:// or mongodb+srv://", m.Name)
+		}
+		seen[m.Name] = true
 	}
 	return c, nil
 }
