@@ -112,6 +112,88 @@ type Postgres struct {
 	// URL is a connection URL; put the password in an environment variable:
 	// postgres://incident_ro:${PG_PASSWORD}@db:5432/orders.
 	URL string `yaml:"url"`
+	// MaxScanRows is the largest table a named query may read whole; 100000 by
+	// default. Larger ones refuse the query at start unless it has allow_scan.
+	MaxScanRows int64 `yaml:"max_scan_rows"`
+	// Queries are the named queries the agent may run, each its own tool; see
+	// docs/named-queries.md.
+	Queries []Query `yaml:"queries"`
+}
+
+// Query is a named query written by the operator: SQL with $1, $2 standing for
+// the params in their order.
+type Query struct {
+	// Name is the tool name, such as find_order.
+	Name string `yaml:"name"`
+	// Description tells the agent when to use the query and what it returns.
+	Description string  `yaml:"description"`
+	SQL         string  `yaml:"sql"`
+	Params      []Param `yaml:"params"`
+	// AllowScan lets the query read a table larger than max_scan_rows whole. It
+	// is the reason, such as "the table is partitioned by day and the query reads
+	// one day", so the next reader of the file knows why.
+	AllowScan string `yaml:"allow_scan"`
+}
+
+// Param is one parameter of a named query. Every param is required.
+type Param struct {
+	Name        string `yaml:"name"`
+	Type        string `yaml:"type"`
+	Description string `yaml:"description"`
+	// Pattern is a regular expression a string must match whole, such as
+	// ^ord_[0-9a-z]{12}$.
+	Pattern string `yaml:"pattern"`
+}
+
+// ParamTypes are the types a param may have.
+var ParamTypes = []string{"string", "int", "number", "bool", "uuid", "time"}
+
+// DefaultMaxScanRows is max_scan_rows when the file leaves it out.
+const DefaultMaxScanRows = 100000
+
+// MaxQueries is how many named queries in all start without a note: past this
+// an agent picks among tools worse.
+const MaxQueries = 20
+
+// reservedPrefixes are the starts of the built-in tool names.
+var reservedPrefixes = []string{"pg_", "kafka_", "mongo_", "loki_", "tempo_", "incident_"}
+
+var toolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
+
+func (q Query) check(tools map[string]bool) error {
+	switch {
+	case !toolName.MatchString(q.Name):
+		return fmt.Errorf("query name %q must be lower case letters, digits and _, at most 48", q.Name)
+	case q.Name == "sources" || slices.ContainsFunc(reservedPrefixes, func(p string) bool { return strings.HasPrefix(q.Name, p) }):
+		return fmt.Errorf("query %s: the name is taken by built-in tools (sources, %s...)", q.Name, strings.Join(reservedPrefixes, "..., "))
+	case tools[q.Name]:
+		return fmt.Errorf("query %s: the name is used twice", q.Name)
+	case strings.TrimSpace(q.Description) == "":
+		return fmt.Errorf("query %s: description is empty; it is how the agent knows when to call it", q.Name)
+	case strings.TrimSpace(q.SQL) == "":
+		return fmt.Errorf("query %s: sql is empty", q.Name)
+	}
+	tools[q.Name] = true
+	params := map[string]bool{}
+	for i, p := range q.Params {
+		switch {
+		case !toolName.MatchString(p.Name):
+			return fmt.Errorf("query %s: param %d: name %q must be lower case letters, digits and _", q.Name, i+1, p.Name)
+		case params[p.Name]:
+			return fmt.Errorf("query %s: param %s is declared twice", q.Name, p.Name)
+		case !slices.Contains(ParamTypes, p.Type):
+			return fmt.Errorf("query %s: param %s: type %q, use one of %s", q.Name, p.Name, p.Type, strings.Join(ParamTypes, ", "))
+		case p.Pattern != "" && p.Type != "string":
+			return fmt.Errorf("query %s: param %s: pattern applies to strings only", q.Name, p.Name)
+		}
+		if p.Pattern != "" {
+			if _, err := regexp.Compile(p.Pattern); err != nil {
+				return fmt.Errorf("query %s: param %s: pattern: %w", q.Name, p.Name, err)
+			}
+		}
+		params[p.Name] = true
+	}
+	return nil
 }
 
 // MongoDB is one deployment: a replica set, a sharded cluster through mongos,
@@ -286,6 +368,7 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 		}
 		seen[h.Name] = true
 	}
+	tools := map[string]bool{}
 	for i, p := range c.Postgres {
 		switch {
 		case !sourceName.MatchString(p.Name):
@@ -294,6 +377,16 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 			return nil, fmt.Errorf("postgres %d: name %q is used twice", i+1, p.Name)
 		case p.URL == "":
 			return nil, fmt.Errorf("postgres %s: url is empty", p.Name)
+		case p.MaxScanRows < 0:
+			return nil, fmt.Errorf("postgres %s: max_scan_rows must not be negative", p.Name)
+		}
+		if p.MaxScanRows == 0 {
+			c.Postgres[i].MaxScanRows = DefaultMaxScanRows
+		}
+		for _, q := range p.Queries {
+			if err := q.check(tools); err != nil {
+				return nil, fmt.Errorf("postgres %s: %w", p.Name, err)
+			}
 		}
 		seen[p.Name] = true
 	}

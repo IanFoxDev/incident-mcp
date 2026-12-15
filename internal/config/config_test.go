@@ -201,3 +201,41 @@ func TestMongoDB(t *testing.T) {
 		}
 	}
 }
+
+func TestQueries(t *testing.T) {
+	const ok = `postgres:
+  - name: orders
+    url: postgres://x
+    queries:
+      - name: find_order
+        description: An order by id.
+        sql: SELECT id FROM orders WHERE id = $1
+        params:
+          - {name: order_id, type: int}
+          - {name: ref, type: string, pattern: '^ord_[a-z0-9]+$'}
+`
+	c, err := Parse([]byte(ok), nil)
+	if err != nil || c.Postgres[0].MaxScanRows != DefaultMaxScanRows || len(c.Postgres[0].Queries[0].Params) != 2 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	q := func(s string) string {
+		return "postgres:\n  - name: orders\n    url: postgres://x\n    queries:\n      - " + s + "\n"
+	}
+	for yaml, want := range map[string]string{
+		q("{name: pg_mine, description: x, sql: SELECT 1}"):                                             "taken by built-in tools",
+		q("{name: sources, description: x, sql: SELECT 1}"):                                             "taken by built-in tools",
+		q("{name: Find, description: x, sql: SELECT 1}"):                                                "lower case",
+		q("{name: find, sql: SELECT 1}"):                                                                "description is empty",
+		q("{name: find, description: x}"):                                                               "sql is empty",
+		q("{name: find, description: x, sql: x, params: [{name: a, type: date}]}"):                      `type "date"`,
+		q("{name: find, description: x, sql: x, params: [{name: a, type: int, pattern: x}]}"):           "strings only",
+		q("{name: find, description: x, sql: x, params: [{name: a, type: string, pattern: '(' }]}"):     "pattern",
+		q("{name: find, description: x, sql: x, params: [{name: a, type: int}, {name: a, type: int}]}"): "declared twice",
+		q("{name: find, description: x, sql: x}\n      - {name: find, description: x, sql: x}"):         "used twice",
+		"postgres:\n  - {name: orders, url: 'postgres://x', max_scan_rows: -1}\n":                       "max_scan_rows",
+	} {
+		if _, err := Parse([]byte(yaml), nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", yaml, err, want)
+		}
+	}
+}
