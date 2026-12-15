@@ -131,6 +131,9 @@ func Open(ctx context.Context, c config.MongoDB) (*Deployment, error) {
 		SetAppName("incident-mcp").
 		SetMaxPoolSize(2).
 		SetServerSelectionTimeout(5 * time.Second).
+		// With a client timeout the driver sends each call's deadline as
+		// maxTimeMS, so the server stops the work when the tool call times out.
+		SetTimeout(time.Minute).
 		SetMonitor(&event.CommandMonitor{Started: g.started})
 	client, err := mongo.Connect(opts)
 	if err != nil {

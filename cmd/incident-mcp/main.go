@@ -172,6 +172,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	s := server.New(version, cfg.Limits, log, masker, sources)
 	postgres.Register(s, dbs)
 	kafka.Register(s, clusters)
+	mongodb.Register(s, mongos)
 	loki.Register(s, logs)
 	tempo.Register(s, traces)
 	if *overHTTP {
