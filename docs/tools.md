@@ -25,6 +25,17 @@ left out when only one source of that kind is configured.
 | `pg_top_statements` | `order_by` (`total_time`, `mean_time`, `calls`, `rows`, `shared_blocks_read`), `limit` | the costliest statements from `pg_stat_statements` |
 | `pg_explain` | `query_id` | the generic plan of a statement, without running it (PostgreSQL 16+) |
 
+## MongoDB
+
+| Tool | Arguments | What it returns |
+|---|---|---|
+| `mongo_ops` | `min_seconds`, `limit` | operations running and transactions left open, longest first, with the plan and the command without its values |
+| `mongo_top` | `window_seconds`, `limit` | time and operations per collection between two readings |
+| `mongo_replication` | | members, lag behind the primary, the oplog window |
+| `mongo_indexes` | `database`, `collection` | indexes with size and use, the collection's size |
+
+See [mongodb.md](mongodb.md).
+
 ## Kafka
 
 | Tool | Arguments | What it returns |
@@ -46,5 +57,6 @@ left out when only one source of that kind is configured.
 - Running SQL the agent wrote. Statements come from `pg_stat_statements` and
   sessions; `pg_explain` takes a `query_id`, not text.
 - `EXPLAIN ANALYZE`, which runs the statement.
+- MongoDB queries the agent wrote, and `killOp`.
 - Consuming with a group, committing offsets, resetting them, producing.
 - Anything that changes Loki or Tempo, or reads them outside the allowed paths.

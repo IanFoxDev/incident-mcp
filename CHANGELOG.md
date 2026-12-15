@@ -10,6 +10,8 @@ All notable changes are listed here. The format follows
 
 - MongoDB as a source: a user that can write, kill operations or change the
   server is refused at start, and the client can send only read commands.
+- MongoDB tools: `mongo_ops`, `mongo_top`, `mongo_replication`,
+  `mongo_indexes`, and MongoDB in `incident_snapshot`.
 
 ## [0.1.0] - 2026-12-14
 

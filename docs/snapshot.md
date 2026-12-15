@@ -6,6 +6,7 @@ things worth seeing first, at once, and returns them in one answer:
 | Source | What it shows |
 |---|---|
 | PostgreSQL | lock chains as they are now, and the 10 oldest transactions open for 30 seconds or more |
+| MongoDB | the 10 longest operations and open transactions of 10 seconds or more, how many wait for a lock, and members more than 10 seconds behind or unhealthy |
 | Kafka | the 10 consumer groups furthest behind, measured once, and topics with under-replicated or leaderless partitions |
 | Loki | the 10 largest error groups over the window, and with `trace_id` the newest 20 lines that hold it |
 | Tempo | with `trace_id`, the trace as a tree: errors and the critical path first, at most 15 spans |
