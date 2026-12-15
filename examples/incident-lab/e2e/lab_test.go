@@ -13,12 +13,14 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ianfoxdev/incident-mcp/internal/config"
 	"github.com/ianfoxdev/incident-mcp/internal/postgres"
 )
 
@@ -165,7 +167,6 @@ func TestLock(t *testing.T) {
 
 func TestLag(t *testing.T) {
 	a := connect(t)
-	scenario(t, "lag")
 	var l struct {
 		Groups []struct {
 			Group             string
@@ -173,6 +174,17 @@ func TestLag(t *testing.T) {
 			ConsumedPerSecond float64 `json:"consumed_per_second"`
 		}
 	}
+	// Orders left from an earlier run are handled at once after a reset, and
+	// their offsets committed up to 5 seconds later: wait for them to be.
+	scenario(t, "reset")
+	eventually(t, "billing to catch up", func() error {
+		a.call("kafka_lag", map[string]any{"group": "billing", "window_seconds": 0}, &l)
+		if len(l.Groups) == 1 && l.Groups[0].Lag > 0 {
+			return fmt.Errorf("lag %d", l.Groups[0].Lag)
+		}
+		return nil
+	})
+	scenario(t, "lag")
 	a.call("kafka_lag", map[string]any{"group": "billing", "window_seconds": 3}, &l)
 	if len(l.Groups) != 1 || l.Groups[0].Lag < 20 || l.Groups[0].ConsumedPerSecond > 2 {
 		t.Fatalf("kafka_lag %+v", l)
@@ -303,6 +315,115 @@ func TestSlowQuery(t *testing.T) {
 	a.call("pg_explain", map[string]any{"query_id": top.Statements[i].QueryID}, &plan)
 	if !strings.Contains(strings.Join(plan.Plan, "\n"), "Seq Scan on orders") {
 		t.Fatalf("plan %v", plan.Plan)
+	}
+}
+
+// The order is published twice and billing charges it twice. The named
+// queries show it from both stores: two succeeded charges in PostgreSQL, two
+// charge events in MongoDB, with different PSP references.
+func TestDoubleCharge(t *testing.T) {
+	a := connect(t)
+	out := scenario(t, "double-charge")
+	id := fmt.Sprint(int64(out["order_id"].(float64)))
+	type charge struct {
+		OrderID      string `json:"order_id"`
+		Status       string
+		ChargeStatus string `json:"charge_status"`
+		PSPRef       string `json:"psp_ref"`
+		Attempt      int32
+	}
+	var order struct{ Rows []charge }
+	eventually(t, "find_order", func() error {
+		a.call("find_order", map[string]any{"any_id": id}, &order)
+		if len(order.Rows) != 2 {
+			return fmt.Errorf("%d charges: %+v", len(order.Rows), order.Rows)
+		}
+		return nil
+	})
+	first, second := order.Rows[0], order.Rows[1]
+	if first.OrderID != id || first.ChargeStatus != "succeeded" || second.ChargeStatus != "succeeded" ||
+		first.PSPRef == second.PSPRef || first.Attempt != 1 || second.Attempt != 2 {
+		t.Fatalf("charges %+v", order.Rows)
+	}
+	// The PSP reference a customer quotes finds the same order.
+	a.call("find_order", map[string]any{"any_id": second.PSPRef}, &order)
+	if len(order.Rows) != 2 || order.Rows[0].OrderID != id {
+		t.Fatalf("by psp_ref: %+v", order.Rows)
+	}
+
+	var timeline struct {
+		Documents []struct {
+			Type   string
+			PSPRef string `json:"psp_ref"`
+		}
+	}
+	n, _ := strconv.Atoi(id)
+	a.call("order_timeline", map[string]any{"order_id": n}, &timeline)
+	var types []string
+	for _, d := range timeline.Documents {
+		types = append(types, d.Type)
+	}
+	if strings.Join(types, ",") != "order_created,charge_succeeded,charge_succeeded" {
+		t.Fatalf("timeline %v", types)
+	}
+
+	// The api's log for the request says why: the publish was retried.
+	var logs struct{ Lines []struct{ Line any } }
+	eventually(t, "logs_query", func() error {
+		a.call("logs_query", map[string]any{"trace_id": out["trace_id"], "since_minutes": 5}, &logs)
+		for _, l := range logs.Lines {
+			if strings.Contains(fmt.Sprint(l.Line), "publish timed out, retrying") {
+				return nil
+			}
+		}
+		return fmt.Errorf("no retry in the log of the request: %+v", logs.Lines)
+	})
+}
+
+// Lookups by a field without an index show as collection scans in mongo_ops,
+// and mongo_indexes shows the index that is missing.
+func TestMongoScan(t *testing.T) {
+	a := connect(t)
+	scenario(t, "mongo-scan")
+	type op struct {
+		NS          string
+		PlanSummary string `json:"plan_summary"`
+		App         string
+		Command     string
+	}
+	var ops struct{ Ops []op }
+	eventually(t, "mongo_ops", func() error {
+		a.call("mongo_ops", nil, &ops)
+		if !slices.ContainsFunc(ops.Ops, func(o op) bool {
+			return o.NS == "shop.order_events" && o.PlanSummary == "COLLSCAN" && o.App == "orders-api" && strings.Contains(o.Command, `"psp_ref":"?"`)
+		}) {
+			return fmt.Errorf("no scan of order_events: %+v", ops.Ops)
+		}
+		return nil
+	})
+	var idx struct{ Indexes []struct{ Key string } }
+	a.call("mongo_indexes", map[string]any{"database": "shop", "collection": "order_events"}, &idx)
+	for _, i := range idx.Indexes {
+		if strings.Contains(i.Key, "psp_ref") {
+			t.Fatalf("an index on psp_ref: %+v", idx.Indexes)
+		}
+	}
+}
+
+// A named query that would read orders whole stops the start.
+func TestRefusesNamedScan(t *testing.T) {
+	if os.Getenv("INCIDENT_MCP_LAB") == "" {
+		t.Skip("set INCIDENT_MCP_LAB=1 with the lab running")
+	}
+	db, err := postgres.Open(t.Context(), "orders", strings.Replace(pgURL, "careless:careless", "incident_ro:incident_ro", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Prepare(t.Context(), []config.Query{{Name: "orders_by_email", Description: "x",
+		SQL: "SELECT id FROM orders WHERE customer_email = $1", Params: []config.Param{{Name: "email", Type: "string"}}}}, config.DefaultMaxScanRows)
+	if err == nil || !strings.Contains(err.Error(), "reads public.orders (about 300") || !strings.Contains(err.Error(), "rows) whole") {
+		t.Fatalf("a scan of orders was accepted: %v", err)
 	}
 }
 
