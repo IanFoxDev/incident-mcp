@@ -140,6 +140,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		sources = append(sources, server.Source{Name: c.Name, Kind: "kafka", Checks: c.Checks(), Notes: c.Notes()})
 	}
 	var mongos []*mongodb.Deployment
+	var mongoNamed []*mongodb.Named
 	defer func() {
 		for _, m := range mongos {
 			m.Close()
@@ -152,7 +153,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		mongos = append(mongos, d)
-		sources = append(sources, server.Source{Name: d.Name, Kind: "mongodb", Checks: d.Checks(), Notes: d.Notes()})
+		queries, err := d.Prepare(ctx, m.Queries, m.MaxScanDocs)
+		if err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		mongoNamed = append(mongoNamed, queries...)
+		checks, notes := d.Checks(), d.Notes()
+		if len(queries) > 0 {
+			checks = append(checks, fmt.Sprintf("%d named queries use no stage that writes or runs JavaScript; none reads a collection over %d documents whole without allow_scan", len(queries), m.MaxScanDocs))
+		}
+		for _, q := range queries {
+			if len(q.Scans) > 0 && q.AllowScan != "" {
+				notes = append(notes, fmt.Sprintf("%s reads %s whole, allowed: %s", q.Name, strings.Join(q.Scans, ", "), q.AllowScan))
+			}
+		}
+		sources = append(sources, server.Source{Name: d.Name, Kind: "mongodb", Checks: checks, Notes: notes})
 	}
 	var logs []*loki.Store
 	for _, l := range cfg.Loki {
@@ -175,8 +191,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		sources = append(sources, server.Source{Name: s.Name, Kind: "tempo", Checks: s.Checks()})
 	}
 
-	if len(named) > config.MaxQueries && len(sources) > 0 {
-		sources[0].Notes = append(sources[0].Notes, fmt.Sprintf("%d named queries: past %d an agent picks the right tool less often", len(named), config.MaxQueries))
+	if total := len(named) + len(mongoNamed); total > config.MaxQueries && len(sources) > 0 {
+		sources[0].Notes = append(sources[0].Notes, fmt.Sprintf("%d named queries: past %d an agent picks the right tool less often", total, config.MaxQueries))
 	}
 
 	if args[0] == "check" {
@@ -195,6 +211,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	postgres.RegisterNamed(s, named)
 	kafka.Register(s, clusters)
 	mongodb.Register(s, mongos)
+	mongodb.RegisterNamed(s, mongoNamed)
 	loki.Register(s, logs)
 	tempo.Register(s, traces)
 	if *overHTTP {
