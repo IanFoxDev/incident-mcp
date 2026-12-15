@@ -30,7 +30,9 @@ func (b *billing) consume(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		fs.EachError(func(t string, p int32, err error) { b.log.Error("fetch failed", "topic", t, "partition", p, "error", err) })
+		fs.EachError(func(t string, p int32, err error) {
+			b.log.Error("fetch failed", "topic", t, "partition", p, "error", err)
+		})
 		fs.EachRecord(func(r *kgo.Record) { b.handle(r) })
 	}
 }
