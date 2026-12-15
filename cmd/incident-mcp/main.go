@@ -19,6 +19,7 @@ import (
 	"github.com/ianfoxdev/incident-mcp/internal/kafka"
 	"github.com/ianfoxdev/incident-mcp/internal/loki"
 	"github.com/ianfoxdev/incident-mcp/internal/mask"
+	"github.com/ianfoxdev/incident-mcp/internal/mongodb"
 	"github.com/ianfoxdev/incident-mcp/internal/postgres"
 	"github.com/ianfoxdev/incident-mcp/internal/server"
 	"github.com/ianfoxdev/incident-mcp/internal/tempo"
@@ -120,6 +121,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		clusters = append(clusters, c)
 		sources = append(sources, server.Source{Name: c.Name, Kind: "kafka", Checks: c.Checks(), Notes: c.Notes()})
+	}
+	var mongos []*mongodb.Deployment
+	defer func() {
+		for _, m := range mongos {
+			m.Close()
+		}
+	}()
+	for _, m := range cfg.MongoDB {
+		d, err := mongodb.Open(ctx, m)
+		if err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		mongos = append(mongos, d)
+		sources = append(sources, server.Source{Name: d.Name, Kind: "mongodb", Checks: d.Checks(), Notes: d.Notes()})
 	}
 	var logs []*loki.Store
 	for _, l := range cfg.Loki {

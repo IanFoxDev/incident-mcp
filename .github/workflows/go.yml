@@ -51,6 +51,21 @@ jobs:
           exit 1
       - run: go test -race ./internal/postgres ./cmd/...
 
+  mongodb:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mongo: ["6.0", "7.0", "8.0"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # A one-node replica set with authentication on: the checks read the
+      # user's privileges, and the replication tools need a replica set.
+      - run: make test-mongo MONGO=${{ matrix.mongo }}
+
   kafka:
     runs-on: ubuntu-latest
     services:
