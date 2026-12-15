@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -93,6 +94,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// docs/adr/0001-read-only-is-checked-not-configured.md.
 	var sources []server.Source
 	var dbs []*postgres.DB
+	var named []*postgres.Named
 	defer func() {
 		for _, d := range dbs {
 			d.Close()
@@ -105,7 +107,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		dbs = append(dbs, d)
-		sources = append(sources, server.Source{Name: d.Name, Kind: "postgres", Checks: d.Checks(), Notes: d.Notes()})
+		queries, err := d.Prepare(ctx, p.Queries, p.MaxScanRows)
+		if err != nil {
+			fmt.Fprintln(stderr, "incident-mcp:", err)
+			return 1
+		}
+		named = append(named, queries...)
+		checks, notes := d.Checks(), d.Notes()
+		if len(queries) > 0 {
+			checks = append(checks, fmt.Sprintf("%d named queries only read and take the declared params; none reads a table over %d rows whole without allow_scan", len(queries), p.MaxScanRows))
+		}
+		for _, q := range queries {
+			if len(q.Scans) > 0 && q.AllowScan != "" {
+				notes = append(notes, fmt.Sprintf("%s reads %s whole, allowed: %s", q.Name, strings.Join(q.Scans, ", "), q.AllowScan))
+			}
+		}
+		sources = append(sources, server.Source{Name: d.Name, Kind: "postgres", Checks: checks, Notes: notes})
 	}
 	var clusters []*kafka.Cluster
 	defer func() {
@@ -158,6 +175,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		sources = append(sources, server.Source{Name: s.Name, Kind: "tempo", Checks: s.Checks()})
 	}
 
+	if len(named) > config.MaxQueries && len(sources) > 0 {
+		sources[0].Notes = append(sources[0].Notes, fmt.Sprintf("%d named queries: past %d an agent picks the right tool less often", len(named), config.MaxQueries))
+	}
+
 	if args[0] == "check" {
 		printChecks(stdout, sources)
 		return 0
@@ -171,6 +192,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = log.Close() }()
 	s := server.New(version, cfg.Limits, log, masker, sources)
 	postgres.Register(s, dbs)
+	postgres.RegisterNamed(s, named)
 	kafka.Register(s, clusters)
 	mongodb.Register(s, mongos)
 	loki.Register(s, logs)
