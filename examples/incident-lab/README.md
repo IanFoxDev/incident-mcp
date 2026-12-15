@@ -74,6 +74,10 @@ refuses a PostgreSQL role that can insert and a named query that reads
 make lab lab-test lab-down    # from the repository root
 ```
 
+[docs/agent-run.md](../../docs/agent-run.md) is a run of Claude Code against
+these scenarios with only the question "what is broken": what it found, what it
+missed and why.
+
 ## What it is not
 
 The service is written to break: a card number in an event, no index on a
