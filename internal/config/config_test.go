@@ -239,3 +239,42 @@ func TestQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestMongoQueries(t *testing.T) {
+	const ok = `mongodb:
+  - name: carts
+    uri: mongodb://x
+    queries:
+      - name: cart_events
+        description: Events of a cart, oldest first.
+        database: shop
+        collection: events
+        filter: {cart_id: {$param: cart_id}}
+        sort: {at: 1, _id: 1}
+        params: [{name: cart_id, type: objectid}]
+`
+	c, err := Parse([]byte(ok), nil)
+	if err != nil || c.MongoDB[0].MaxScanDocs != DefaultMaxScanRows || c.MongoDB[0].Queries[0].Sort.Content[0].Value != "at" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	q := func(s string) string {
+		return "mongodb:\n  - name: carts\n    uri: mongodb://x\n    queries:\n      - " + s + "\n"
+	}
+	for yaml, want := range map[string]string{
+		q("{name: a, description: x, database: d, filter: {}}"):                                                                                  "database and collection",
+		q("{name: a, description: x, database: d, collection: c}"):                                                                               "give filter",
+		q("{name: a, description: x, database: d, collection: c, filter: {}, pipeline: []}"):                                                     "give filter",
+		q("{name: a, description: x, database: d, collection: c, pipeline: {a: 1}}"):                                                             "list of stages",
+		q("{name: a, description: x, database: d, collection: c, filter: [1]}"):                                                                  "are maps",
+		q("{name: mongo_a, description: x, database: d, collection: c, filter: {}}"):                                                             "taken by built-in",
+		"postgres:\n  - name: o\n    url: postgres://x\n    queries: [{name: a, description: x, sql: x, params: [{name: p, type: objectid}]}]\n": `type "objectid"`,
+	} {
+		if _, err := Parse([]byte(yaml), nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", yaml, err, want)
+		}
+	}
+	both := "postgres:\n  - name: o\n    url: postgres://x\n    queries: [{name: a, description: x, sql: x}]\nmongodb:\n  - name: m\n    uri: mongodb://x\n    queries: [{name: a, description: x, database: d, collection: c, filter: {}}]\n"
+	if _, err := Parse([]byte(both), nil); err == nil || !strings.Contains(err.Error(), "used twice") {
+		t.Errorf("same name in postgres and mongodb: %v", err)
+	}
+}

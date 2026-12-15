@@ -161,34 +161,44 @@ var reservedPrefixes = []string{"pg_", "kafka_", "mongo_", "loki_", "tempo_", "i
 var toolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
 
 func (q Query) check(tools map[string]bool) error {
-	switch {
-	case !toolName.MatchString(q.Name):
-		return fmt.Errorf("query name %q must be lower case letters, digits and _, at most 48", q.Name)
-	case q.Name == "sources" || slices.ContainsFunc(reservedPrefixes, func(p string) bool { return strings.HasPrefix(q.Name, p) }):
-		return fmt.Errorf("query %s: the name is taken by built-in tools (sources, %s...)", q.Name, strings.Join(reservedPrefixes, "..., "))
-	case tools[q.Name]:
-		return fmt.Errorf("query %s: the name is used twice", q.Name)
-	case strings.TrimSpace(q.Description) == "":
-		return fmt.Errorf("query %s: description is empty; it is how the agent knows when to call it", q.Name)
-	case strings.TrimSpace(q.SQL) == "":
+	if err := checkTool(q.Name, q.Description, q.Params, ParamTypes, tools); err != nil {
+		return err
+	}
+	if strings.TrimSpace(q.SQL) == "" {
 		return fmt.Errorf("query %s: sql is empty", q.Name)
 	}
-	tools[q.Name] = true
+	return nil
+}
+
+// checkTool checks what every named query has: a free tool name, a
+// description, and params of the given types.
+func checkTool(name, description string, ps []Param, types []string, tools map[string]bool) error {
+	switch {
+	case !toolName.MatchString(name):
+		return fmt.Errorf("query name %q must be lower case letters, digits and _, at most 48", name)
+	case name == "sources" || slices.ContainsFunc(reservedPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }):
+		return fmt.Errorf("query %s: the name is taken by built-in tools (sources, %s...)", name, strings.Join(reservedPrefixes, "..., "))
+	case tools[name]:
+		return fmt.Errorf("query %s: the name is used twice", name)
+	case strings.TrimSpace(description) == "":
+		return fmt.Errorf("query %s: description is empty; it is how the agent knows when to call it", name)
+	}
+	tools[name] = true
 	params := map[string]bool{}
-	for i, p := range q.Params {
+	for i, p := range ps {
 		switch {
 		case !toolName.MatchString(p.Name):
-			return fmt.Errorf("query %s: param %d: name %q must be lower case letters, digits and _", q.Name, i+1, p.Name)
+			return fmt.Errorf("query %s: param %d: name %q must be lower case letters, digits and _", name, i+1, p.Name)
 		case params[p.Name]:
-			return fmt.Errorf("query %s: param %s is declared twice", q.Name, p.Name)
-		case !slices.Contains(ParamTypes, p.Type):
-			return fmt.Errorf("query %s: param %s: type %q, use one of %s", q.Name, p.Name, p.Type, strings.Join(ParamTypes, ", "))
+			return fmt.Errorf("query %s: param %s is declared twice", name, p.Name)
+		case !slices.Contains(types, p.Type):
+			return fmt.Errorf("query %s: param %s: type %q, use one of %s", name, p.Name, p.Type, strings.Join(types, ", "))
 		case p.Pattern != "" && p.Type != "string":
-			return fmt.Errorf("query %s: param %s: pattern applies to strings only", q.Name, p.Name)
+			return fmt.Errorf("query %s: param %s: pattern applies to strings only", name, p.Name)
 		}
 		if p.Pattern != "" {
 			if _, err := regexp.Compile(p.Pattern); err != nil {
-				return fmt.Errorf("query %s: param %s: pattern: %w", q.Name, p.Name, err)
+				return fmt.Errorf("query %s: param %s: pattern: %w", name, p.Name, err)
 			}
 		}
 		params[p.Name] = true
@@ -205,6 +215,52 @@ type MongoDB struct {
 	// URI is a connection string; put the password in an environment variable:
 	// mongodb://incident_ro:${MONGO_PASSWORD}@db-1,db-2/?replicaSet=rs0&authSource=admin.
 	URI string `yaml:"uri"`
+	// MaxScanDocs is the largest collection a named query may read whole;
+	// 100000 by default.
+	MaxScanDocs int64 `yaml:"max_scan_docs"`
+	// Queries are the named queries the agent may run, each its own tool.
+	Queries []MongoQuery `yaml:"queries"`
+}
+
+// MongoQuery is a named find or aggregate written by the operator. Values of
+// the form {$param: name} are replaced with the params the agent passes.
+type MongoQuery struct {
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	Database    string `yaml:"database"`
+	Collection  string `yaml:"collection"`
+	// Filter, Projection and Sort make a find; Pipeline an aggregate. They stay
+	// YAML nodes so the order of keys, which a sort depends on, is kept.
+	Filter     yaml.Node `yaml:"filter"`
+	Projection yaml.Node `yaml:"projection"`
+	Sort       yaml.Node `yaml:"sort"`
+	Pipeline   yaml.Node `yaml:"pipeline"`
+	Params     []Param   `yaml:"params"`
+	AllowScan  string    `yaml:"allow_scan"`
+}
+
+// MongoParamTypes are the types a param of a MongoDB query may have.
+var MongoParamTypes = []string{"string", "int", "number", "bool", "uuid", "time", "objectid"}
+
+func (q MongoQuery) check(tools map[string]bool) error {
+	if err := checkTool(q.Name, q.Description, q.Params, MongoParamTypes, tools); err != nil {
+		return err
+	}
+	isFind := q.Filter.Kind != 0 || q.Projection.Kind != 0 || q.Sort.Kind != 0
+	switch {
+	case q.Database == "" || q.Collection == "":
+		return fmt.Errorf("query %s: database and collection are required", q.Name)
+	case isFind == (q.Pipeline.Kind != 0):
+		return fmt.Errorf("query %s: give filter (with projection and sort if needed) for a find, or pipeline for an aggregate", q.Name)
+	case q.Pipeline.Kind != 0 && q.Pipeline.Kind != yaml.SequenceNode:
+		return fmt.Errorf("query %s: pipeline must be a list of stages", q.Name)
+	}
+	for _, n := range []*yaml.Node{&q.Filter, &q.Projection, &q.Sort} {
+		if n.Kind != 0 && n.Kind != yaml.MappingNode {
+			return fmt.Errorf("query %s: line %d: filter, projection and sort are maps", q.Name, n.Line)
+		}
+	}
+	return nil
 }
 
 // Audit says where the log of tool calls goes.
@@ -398,6 +454,16 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 			return nil, fmt.Errorf("mongodb %d: name %q is used twice", i+1, m.Name)
 		case !strings.HasPrefix(m.URI, "mongodb://") && !strings.HasPrefix(m.URI, "mongodb+srv://"):
 			return nil, fmt.Errorf("mongodb %s: uri must start with mongodb:// or mongodb+srv://", m.Name)
+		case m.MaxScanDocs < 0:
+			return nil, fmt.Errorf("mongodb %s: max_scan_docs must not be negative", m.Name)
+		}
+		if m.MaxScanDocs == 0 {
+			c.MongoDB[i].MaxScanDocs = DefaultMaxScanRows
+		}
+		for _, q := range m.Queries {
+			if err := q.check(tools); err != nil {
+				return nil, fmt.Errorf("mongodb %s: %w", m.Name, err)
+			}
 		}
 		seen[m.Name] = true
 	}
