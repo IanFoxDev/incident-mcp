@@ -7,6 +7,7 @@ You need Go 1.26 or later and Docker.
 ```sh
 make check            # go vet, go test -race, golangci-lint (in Docker)
 make test-pg PG=14    # the PostgreSQL tests against PostgreSQL 14 to 18
+make test-mongo MONGO=6.0   # the MongoDB tests against MongoDB 6.0 to 8.0
 make lab lab-test lab-down   # the incident lab and its end-to-end tests
 ```
 
@@ -18,6 +19,7 @@ so check the output if a run looks fast (`go test -v ./... | grep SKIP`):
 | `INCIDENT_MCP_TEST_PG` | a superuser URL on a throwaway PostgreSQL with `pg_stat_statements`; `make test-pg` sets it |
 | `INCIDENT_MCP_TEST_KAFKA` | a real broker; without it the Kafka tests run on an in-process fake |
 | `INCIDENT_MCP_TEST_LOKI`, `INCIDENT_MCP_TEST_TEMPO`, `INCIDENT_MCP_TEST_OTLP` | live Loki and Tempo; without them the tests run on fakes built from real answers |
+| `INCIDENT_MCP_TEST_MONGO` | a root URI on a throwaway MongoDB replica set with auth; `make test-mongo` sets it, with `INCIDENT_MCP_REQUIRE_MONGO` to fail instead of skip |
 | `INCIDENT_MCP_LAB` | the end-to-end tests against the running lab |
 | `INCIDENT_MCP_REQUIRE_DB` | fail instead of skip when `INCIDENT_MCP_TEST_PG` is missing; CI sets it |
 
@@ -28,7 +30,7 @@ so check the output if a run looks fast (`go test -v ./... | grep SKIP`):
 | `cmd/incident-mcp` | commands, stdio and HTTP serving, tokens |
 | `internal/server` | registering tools: timeout, masking, cutting, the audit log; `incident_snapshot` |
 | `internal/mask` | the masking rules |
-| `internal/postgres`, `internal/kafka`, `internal/loki`, `internal/tempo` | the sources: start checks and tools |
+| `internal/postgres`, `internal/mongodb`, `internal/kafka`, `internal/loki`, `internal/tempo` | the sources: start checks and tools |
 | `internal/httpget` | the GET-only HTTP client for Loki and Tempo |
 | `examples/incident-lab` | the lab: an orders service that breaks on request, and the end-to-end tests |
 | `docs/adr` | decisions and why |
