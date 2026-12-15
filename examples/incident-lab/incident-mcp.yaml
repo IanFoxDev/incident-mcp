@@ -2,6 +2,42 @@
 postgres:
   - name: orders
     url: postgres://incident_ro:incident_ro@postgres:5432/orders
+    queries:
+      # By id or by PSP reference, the two ids a support ticket carries. Not by
+      # email: orders.customer_email has no index (the slow-query scenario), so
+      # a query by it reads 300k rows and incident-mcp would refuse to start.
+      - name: find_order
+        description: >
+          An order and every attempt to charge it, by order id or by PSP
+          reference (ch_...). More than one succeeded charge for an order means
+          the customer paid twice.
+        sql: |
+          SELECT o.id AS order_id, o.status, o.amount_cents, o.created_at,
+                 c.attempt, c.psp_ref, c.status AS charge_status,
+                 c.amount_cents AS charged_cents, c.created_at AS charged_at
+          FROM orders o
+          LEFT JOIN charges c ON c.order_id = o.id
+          WHERE o.id = (CASE WHEN $1 ~ '^[0-9]{1,18}$' THEN $1::bigint END)
+             OR o.id = (SELECT order_id FROM charges WHERE psp_ref = $1)
+          ORDER BY c.created_at
+        params:
+          - name: any_id
+            type: string
+            description: an order id such as 300042, or a PSP reference such as ch_0123456789abcdef
+            pattern: '^([0-9]{1,18}|ch_[0-9a-f]{16})$'
+mongodb:
+  - name: shop
+    uri: mongodb://incident_ro:incident_ro@mongo:27017/?authSource=admin
+    queries:
+      - name: order_timeline
+        description: Everything that happened to one order, oldest first, from the order events.
+        database: shop
+        collection: order_events
+        filter: {order_id: {$param: order_id}}
+        projection: {_id: 0, type: 1, at: 1, psp_ref: 1, amount_cents: 1}
+        sort: {at: 1}
+        params:
+          - {name: order_id, type: int, description: the order id}
 kafka:
   - name: events
     brokers: [kafka:9092]

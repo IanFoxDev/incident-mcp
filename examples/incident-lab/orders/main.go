@@ -3,8 +3,10 @@
 //
 //	orders api       HTTP: POST /orders writes the order to PostgreSQL and
 //	                 publishes it to Kafka; POST /_lab/scenario/<name> breaks things.
-//	orders billing   consumes the orders topic, charges each order, and sends the
-//	                 ones it cannot read to orders.dlq.
+//	orders billing   consumes the orders topic, charges each order into the
+//	                 charges table, and sends the ones it cannot read to orders.dlq.
+//
+// Both write what happens to an order to the order_events collection in MongoDB.
 //
 // Spans go to Tempo, logs to Loki with the trace id, and the trace context
 // travels from the api to billing in Kafka headers.
@@ -25,6 +27,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/plugin/kotel"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -77,6 +81,13 @@ func run(ctx context.Context, role string) error {
 	}
 	defer db.Close()
 
+	mc, err := mongo.Connect(options.Client().ApplyURI(env("MONGO_URL", "mongodb://orders:orders@mongo:27017/shop")).SetAppName(service))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = mc.Disconnect(context.WithoutCancel(ctx)) }()
+	events := mc.Database("shop").Collection("order_events")
+
 	tracer := kotel.NewTracer(kotel.TracerProvider(tp), kotel.TracerPropagator(propagation.TraceContext{}), kotel.ConsumerGroup(group))
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(env("KAFKA_BROKERS", "kafka:9092")),
@@ -84,7 +95,10 @@ func run(ctx context.Context, role string) error {
 		kgo.WithHooks(kotel.NewKotel(kotel.WithTracer(tracer)).Hooks()...),
 	}
 	if role == "billing" {
-		opts = append(opts, kgo.ConsumerGroup(group), kgo.ConsumeTopics(topicOrders), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+		// Offsets are committed for records billing has handled, not for every
+		// record fetched: a restart redelivers what was not charged yet.
+		opts = append(opts, kgo.ConsumerGroup(group), kgo.ConsumeTopics(topicOrders), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+			kgo.AutoCommitMarks())
 	}
 	kc, err := kgo.NewClient(opts...)
 	if err != nil {
@@ -97,9 +111,9 @@ func run(ctx context.Context, role string) error {
 
 	tr := otel.Tracer(service)
 	if role == "api" {
-		return (&api{db: db, kafka: kc, log: log, tr: tr}).serve(ctx, env("LISTEN", ":8081"))
+		return (&api{db: db, events: events, kafka: kc, log: log, tr: tr}).serve(ctx, env("LISTEN", ":8081"))
 	}
-	return (&billing{db: db, kafka: kc, log: log, tr: tr, kotel: tracer}).consume(ctx)
+	return (&billing{db: db, events: events, kafka: kc, log: log, tr: tr, kotel: tracer}).consume(ctx)
 }
 
 // topics creates the topics, waiting for the broker to be up.

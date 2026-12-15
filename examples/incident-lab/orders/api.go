@@ -12,19 +12,23 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
 type api struct {
-	db    *pgxpool.Pool
-	kafka *kgo.Client
-	log   *slog.Logger
-	tr    trace.Tracer
+	db     *pgxpool.Pool
+	events *mongo.Collection
+	kafka  *kgo.Client
+	log    *slog.Logger
+	tr     trace.Tracer
 
-	mu   sync.Mutex
-	held pgx.Tx // the transaction the lock scenario leaves open
+	mu       sync.Mutex
+	held     pgx.Tx             // the transaction the lock scenario leaves open
+	stopScan context.CancelFunc // ends the lookups of the mongo-scan scenario
 }
 
 func (a *api) serve(ctx context.Context, listen string) error {
@@ -86,11 +90,19 @@ func (a *api) create(ctx context.Context, o *Order) error {
 		return err
 	}
 	body, _ := json.Marshal(o)
-	if err := a.kafka.ProduceSync(ctx, &kgo.Record{Topic: topicOrders, Key: fmt.Appendf(nil, "order-%d", o.ID), Value: body, Context: ctx}).FirstErr(); err != nil {
+	if _, err := a.events.InsertOne(ctx, bson.D{{Key: "order_id", Value: o.ID}, {Key: "type", Value: "order_created"},
+		{Key: "amount_cents", Value: cents}, {Key: "at", Value: time.Now()}}); err != nil {
+		return err
+	}
+	if err := a.publish(ctx, o.ID, body); err != nil {
 		return err
 	}
 	a.log.InfoContext(ctx, "order created", "order_id", o.ID, "amount_cents", cents)
 	return nil
+}
+
+func (a *api) publish(ctx context.Context, id int64, body []byte) error {
+	return a.kafka.ProduceSync(ctx, &kgo.Record{Topic: topicOrders, Key: fmt.Appendf(nil, "order-%d", id), Value: body, Context: ctx}).FirstErr()
 }
 
 // scenario breaks one thing, or with reset, mends them.
@@ -107,10 +119,14 @@ func (a *api) scenario(w http.ResponseWriter, r *http.Request) {
 		err = a.poison(ctx, out)
 	case "slow-query":
 		err = a.slowQuery(ctx)
+	case "double-charge":
+		err = a.doubleCharge(ctx, out)
+	case "mongo-scan":
+		a.mongoScan(ctx)
 	case "reset":
 		err = a.reset(ctx)
 	default:
-		http.Error(w, "scenarios: lock, lag, poison, slow-query, reset", http.StatusNotFound)
+		http.Error(w, "scenarios: lock, lag, poison, slow-query, double-charge, mongo-scan, reset", http.StatusNotFound)
 		return
 	}
 	if err != nil {
@@ -194,12 +210,61 @@ func (a *api) slowQuery(ctx context.Context) error {
 	return nil
 }
 
-// reset ends the open transaction and makes billing fast again.
+// doubleCharge publishes one order twice, the way a producer does when the
+// broker took the first send but the acknowledgement timed out and the
+// producer sent it again. Billing does not check whether the order was
+// charged already, so the customer pays twice.
+func (a *api) doubleCharge(ctx context.Context, out map[string]any) error {
+	ctx, span := a.tr.Start(ctx, "POST /orders", trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(attribute.String("http.route", "/orders")))
+	defer span.End()
+	o := Order{CustomerEmail: "john.roe@example.com", CardNumber: "5555555555554444", AmountCents: json.RawMessage("4999")}
+	if err := a.create(ctx, &o); err != nil {
+		return err
+	}
+	body, _ := json.Marshal(o)
+	a.log.WarnContext(ctx, "publish timed out, retrying", "order_id", o.ID)
+	if err := a.publish(ctx, o.ID, body); err != nil {
+		return err
+	}
+	out["order_id"] = o.ID
+	out["trace_id"] = span.SpanContext().TraceID().String()
+	return nil
+}
+
+// mongoScan looks order events up by PSP reference for a minute, eight at a
+// time. order_events has no index on psp_ref, so each lookup reads all 300k
+// events.
+func (a *api) mongoScan(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopScan != nil {
+		return
+	}
+	ctx, a.stopScan = context.WithTimeout(ctx, time.Minute)
+	for range 8 {
+		go func() {
+			for i := 0; ctx.Err() == nil; i++ {
+				err := a.events.FindOne(ctx, bson.D{{Key: "psp_ref", Value: fmt.Sprintf("ch_%016x", i)}}).Err()
+				if err != nil && err != mongo.ErrNoDocuments && ctx.Err() == nil {
+					a.log.ErrorContext(ctx, "event lookup failed", "error", err)
+				}
+			}
+		}()
+	}
+	a.log.WarnContext(ctx, "lab: looking events up by psp_ref")
+}
+
+// reset ends the open transaction and the lookups, and makes billing fast again.
 func (a *api) reset(ctx context.Context) error {
 	a.mu.Lock()
 	if a.held != nil {
 		_ = a.held.Rollback(ctx)
 		a.held = nil
+	}
+	if a.stopScan != nil {
+		a.stopScan()
+		a.stopScan = nil
 	}
 	a.mu.Unlock()
 	_, err := a.db.Exec(ctx, `UPDATE lab_settings SET value = 0 WHERE key = 'charge_delay_ms'`)

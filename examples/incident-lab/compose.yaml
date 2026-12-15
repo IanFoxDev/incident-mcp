@@ -1,5 +1,5 @@
-# The incident lab: a small orders service with PostgreSQL, Kafka, Loki and
-# Tempo, and incident-mcp next to them. See README.md for the scenarios.
+# The incident lab: a small orders service with PostgreSQL, MongoDB, Kafka,
+# Loki and Tempo, and incident-mcp next to them. See README.md for the scenarios.
 name: incident-lab
 
 x-orders: &orders
@@ -7,11 +7,13 @@ x-orders: &orders
   restart: unless-stopped
   environment:
     DATABASE_URL: postgres://orders:orders@postgres:5432/orders
+    MONGO_URL: mongodb://orders:orders@mongo:27017/shop
     KAFKA_BROKERS: kafka:9092
     LOKI_URL: http://loki:3100
     OTLP_ENDPOINT: http://tempo:4318
   depends_on:
     postgres: { condition: service_healthy }
+    mongo: { condition: service_healthy }
     kafka: { condition: service_healthy }
     loki: { condition: service_started }
     tempo: { condition: service_started }
@@ -28,6 +30,17 @@ services:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "orders"]
       interval: 2s
       retries: 60
+
+  mongo:
+    image: mongo:8.0
+    environment: { MONGO_INITDB_ROOT_USERNAME: root, MONGO_INITDB_ROOT_PASSWORD: root }
+    volumes: ["./mongo/init.js:/docker-entrypoint-initdb.d/init.js:ro"]
+    healthcheck:
+      # Through the container's address: while init.js runs, mongod listens on
+      # 127.0.0.1 alone and restarts afterwards.
+      test: ["CMD-SHELL", "mongosh --quiet --host $$(hostname -i) -u root -p root --eval 'db.adminCommand({ping: 1}).ok' | grep -q 1"]
+      interval: 2s
+      retries: 90
 
   kafka:
     image: apache/kafka:4.3.1
@@ -80,3 +93,4 @@ services:
       retries: 30
     depends_on:
       orders-api: { condition: service_started }
+      mongo: { condition: service_healthy }

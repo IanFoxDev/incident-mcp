@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,17 +12,20 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/plugin/kotel"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
 type billing struct {
-	db    *pgxpool.Pool
-	kafka *kgo.Client
-	log   *slog.Logger
-	tr    trace.Tracer
-	kotel *kotel.Tracer
+	db     *pgxpool.Pool
+	events *mongo.Collection
+	kafka  *kgo.Client
+	log    *slog.Logger
+	tr     trace.Tracer
+	kotel  *kotel.Tracer
 }
 
 func (b *billing) consume(ctx context.Context) error {
@@ -33,7 +38,10 @@ func (b *billing) consume(ctx context.Context) error {
 		fs.EachError(func(t string, p int32, err error) {
 			b.log.Error("fetch failed", "topic", t, "partition", p, "error", err)
 		})
-		fs.EachRecord(func(r *kgo.Record) { b.handle(r) })
+		fs.EachRecord(func(r *kgo.Record) {
+			b.handle(r)
+			b.kafka.MarkCommitRecords(r)
+		})
 	}
 }
 
@@ -70,15 +78,33 @@ func (b *billing) handle(r *kgo.Record) {
 	}
 	psp.End()
 
-	ctx2, upd := b.tr.Start(ctx, "UPDATE orders", trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attribute.String("db.system", "postgresql")))
-	_, err = b.db.Exec(ctx2, `UPDATE orders SET status = 'charged' WHERE id = $1`, o.ID)
+	// The bug the double-charge scenario shows: the charge is recorded without
+	// asking whether the order has a succeeded charge already.
+	ref := pspRef()
+	ctx2, upd := b.tr.Start(ctx, "INSERT charges", trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attribute.String("db.system", "postgresql")))
+	_, err = b.db.Exec(ctx2, `
+		WITH c AS (
+			INSERT INTO charges (order_id, attempt, psp_ref, amount_cents, status)
+			SELECT $1, count(*) + 1, $2, $3, 'succeeded' FROM charges WHERE order_id = $1
+		)
+		UPDATE orders SET status = 'charged' WHERE id = $1`, o.ID, ref, cents)
 	upd.End()
+	if err == nil {
+		_, err = b.events.InsertOne(ctx, bson.D{{Key: "order_id", Value: o.ID}, {Key: "type", Value: "charge_succeeded"},
+			{Key: "psp_ref", Value: ref}, {Key: "amount_cents", Value: cents}, {Key: "at", Value: time.Now()}})
+	}
 	if err != nil {
 		span.SetStatus(codes.Error, err.Error())
 		b.log.ErrorContext(ctx, "charge failed", "order_id", o.ID, "error", err)
 		return
 	}
-	b.log.InfoContext(ctx, "order charged", "order_id", o.ID, "amount_cents", cents, "took_ms", time.Since(start).Milliseconds())
+	b.log.InfoContext(ctx, "order charged", "order_id", o.ID, "psp_ref", ref, "amount_cents", cents, "took_ms", time.Since(start).Milliseconds())
+}
+
+func pspRef() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "ch_" + hex.EncodeToString(b)
 }
 
 // reject sends an order billing cannot read to the dead letter topic, with the
