@@ -3,12 +3,13 @@
 [![go](https://github.com/IanFoxDev/incident-mcp/actions/workflows/go.yml/badge.svg)](https://github.com/IanFoxDev/incident-mcp/actions/workflows/go.yml)
 
 A read-only MCP server for incident triage. It lets an AI agent look at
-PostgreSQL, Kafka, Loki and Tempo while something is broken, and nothing more.
+PostgreSQL, MongoDB, Kafka, Loki and Tempo while something is broken, and
+nothing more.
 Not related to incident.io.
 
 At 3 a.m. the agent needs the same few things a person on call needs: who holds
 the lock, which consumer is behind, what the errors say, where the request
-failed. Giving it a database URL and a shell gets those, along with the ability
+failed, what happened to order 300063. Giving it a database URL and a shell gets those, along with the ability
 to run `DELETE`, a password in a transcript and card numbers from a dead letter
 topic in a model provider's logs. incident-mcp gives it the few things and makes
 the rest impossible to ask for.
@@ -16,19 +17,22 @@ the rest impossible to ask for.
 | The agent can | The agent cannot |
 |---|---|
 | see lock chains, long transactions, the costliest statements and their plans | run SQL it wrote, or `EXPLAIN ANALYZE` |
+| see running MongoDB operations and their plans, busy collections, replication lag, unused indexes | run a find or pipeline it wrote, or kill an operation |
+| look up your data through queries you wrote, such as an order by any of its ids | run a query of yours that writes or reads a large table whole: the server refuses to start with one |
 | see consumer lag and how it changes, unhealthy topics | consume with a group, commit or reset offsets, produce |
 | read the last messages of the topics you list, such as `*.dlq` | read any other topic's messages |
 | group error logs, follow a trace id through logs and spans | write to Loki or Tempo, or call any other path of theirs |
 | get all of it in one call: `incident_snapshot` | see a card number, email, token or password: they are masked first |
 
 The server starts only when the credentials it was given cannot write: a
-PostgreSQL role with `INSERT` anywhere is refused, with the reason. Every call
+PostgreSQL role with `INSERT` anywhere, or a MongoDB user with `readWrite` on
+any database, is refused, with the reason. Every call
 goes to an audit log with who asked, what came back and how much was masked,
 before the agent sees the result.
 
 ## Quick start
 
-The [incident lab](examples/incident-lab) is an orders service with all four
+The [incident lab](examples/incident-lab) is an orders service with all five
 systems that breaks on request:
 
 ```sh
@@ -53,6 +57,45 @@ returns (cut down here):
     {"depth": 2, "pid": 103, "blocked_by": [101], "wait": "Lock:tuple"}]}}
 ```
 
+## Your own queries
+
+The built-in tools read statistics, not your tables. A question like "was order
+300063 charged twice" needs a query someone who knows the schema wrote. You put
+it in the config; it becomes a tool, and the agent fills in the params:
+
+```yaml
+postgres:
+  - name: orders
+    url: postgres://incident_ro:${ORDERS_PG_PASSWORD}@db:5432/orders
+    queries:
+      - name: find_order
+        description: An order and every attempt to charge it, by order id or PSP reference.
+        sql: |
+          SELECT o.id AS order_id, o.status, c.attempt, c.psp_ref, c.status AS charge_status
+          FROM orders o LEFT JOIN charges c ON c.order_id = o.id
+          WHERE o.id = (CASE WHEN $1 ~ '^[0-9]{1,18}$' THEN $1::bigint END)
+             OR o.id = (SELECT order_id FROM charges WHERE psp_ref = $1)
+        params:
+          - {name: any_id, type: string, pattern: '^([0-9]{1,18}|ch_[0-9a-f]{16})$'}
+```
+
+At start each query is planned without running it. One that writes, locks rows
+or reads a table of more than 100k rows whole stops the start, with the table
+and its size, unless it carries `allow_scan` with the reason. In the lab's
+`double-charge` scenario the agent called it with the order id from a support
+ticket and got (cut down):
+
+```json
+{"rows": [
+  {"order_id": "300063", "attempt": 1, "psp_ref": "ch_254b69959e5d8553", "charge_status": "succeeded"},
+  {"order_id": "300063", "attempt": 2, "psp_ref": "ch_9fe650e5a4353a30", "charge_status": "succeeded"}]}
+```
+
+MongoDB queries work the same way, as a find or an aggregate with
+`{$param: name}`: [docs/named-queries.md](docs/named-queries.md).
+
+## Your systems
+
 For your own systems, write a config ([docs/config.md](docs/config.md)), create
 the read-only role ([docs/postgres.md](docs/postgres.md)) and run
 `incident-mcp check` to see what the start checks say:
@@ -72,6 +115,7 @@ person: [docs/serving.md](docs/serving.md), and
 |---|---|
 | Grafana dashboards, alerts, Prometheus, and Loki and Tempo with them | [mcp-grafana](https://github.com/grafana/mcp-grafana); its `--disable-write` turns off the write tools, while what the queries can do is left to the token you give it |
 | only traces, from Tempo 3 | Tempo's own MCP endpoint (`query_frontend.mcp_server`) |
+| MongoDB alone, with the agent's own queries, or Atlas administration | [mongodb-mcp-server](https://github.com/mongodb-js/mongodb-mcp-server); `--readOnly` turns off its write tools |
 | PostgreSQL tuning: index advice, health checks, the agent's own SQL in a read-only transaction | [Postgres MCP Pro](https://github.com/crystaldba/postgres-mcp) |
 | Kafka administration, with writes when you want them | one of the Kafka MCP servers, such as [kafka-mcp-server](https://github.com/tuannvm/kafka-mcp-server) |
 
@@ -88,9 +132,11 @@ audit log.
 | [tools.md](docs/tools.md) | every tool, its arguments and what it returns |
 | [config.md](docs/config.md) | the configuration file |
 | [snapshot.md](docs/snapshot.md) | `incident_snapshot` |
-| [postgres.md](docs/postgres.md), [kafka.md](docs/kafka.md), [logs-and-traces.md](docs/logs-and-traces.md) | the sources: credentials to create, what is checked at start |
+| [postgres.md](docs/postgres.md), [mongodb.md](docs/mongodb.md), [kafka.md](docs/kafka.md), [logs-and-traces.md](docs/logs-and-traces.md) | the sources: credentials to create, what is checked at start |
+| [named-queries.md](docs/named-queries.md) | queries on your own tables and collections, and how they are checked |
 | [masking.md](docs/masking.md) | what is masked and how to add rules |
 | [serving.md](docs/serving.md), [clients.md](docs/clients.md) | stdio, HTTP with tokens, the audit log, client configs |
+| [agent-run.md](docs/agent-run.md) | Claude Code against the lab: what it found, what it missed and why |
 | [adr](docs/adr) | why it is built this way |
 
 ## Status
