@@ -12,6 +12,7 @@ the start checks and prints what passed, without serving.
 postgres:
   - name: orders                        # what the agent passes as source
     url: postgres://incident_ro:${ORDERS_PG_PASSWORD}@db:5432/orders
+    max_scan_rows: 100000               # largest table a query may read whole; the default
     queries:                            # tools you write, see named-queries.md
       - name: find_order
         description: One order by id, with its status and amount.
@@ -32,6 +33,16 @@ kafka:
 mongodb:
   - name: carts
     uri: mongodb://incident_ro:${CARTS_MONGO_PASSWORD}@db-1,db-2/?replicaSet=rs0&authSource=admin
+    max_scan_docs: 100000               # largest collection a query may read whole; the default
+    queries:
+      - name: cart_events
+        description: Events of one cart, oldest first.
+        database: shop
+        collection: cart_events
+        filter: {cart_id: {$param: cart_id}}
+        sort: {at: 1}
+        params:
+          - {name: cart_id, type: objectid}
 
 loki:
   - name: logs

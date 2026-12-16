@@ -6,9 +6,14 @@ incident. What it promises:
 - **It cannot change the systems it reads.** It refuses to start when a
   PostgreSQL role could write, lock or signal ([docs/postgres.md](docs/postgres.md)),
   runs every query in a `READ ONLY` transaction with a timeout, and never runs
-  SQL that the agent wrote. Its Kafka client can only send read requests: any
-  other request fails every later call. Its Loki and Tempo client can only send
-  `GET` requests, to a fixed list of paths.
+  SQL that the agent wrote. It refuses to start when a MongoDB user could
+  write, kill operations or change the server ([docs/mongodb.md](docs/mongodb.md)),
+  and its MongoDB client can only send read commands. Named queries are
+  written by the operator and checked at start: one that writes, locks rows or
+  runs JavaScript stops the start ([docs/named-queries.md](docs/named-queries.md)).
+  Its Kafka client can only send read requests. For MongoDB and Kafka, a
+  request that is not a read fails every later call. Its Loki and Tempo client
+  can only send `GET` requests, to a fixed list of paths.
 - **It masks before the agent sees.** Card numbers, emails, tokens, passwords
   and the keys you add are replaced in every result and error
   ([docs/masking.md](docs/masking.md)).

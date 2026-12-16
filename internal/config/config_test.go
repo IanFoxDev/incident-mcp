@@ -181,7 +181,8 @@ func TestDocsExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Limits != Defaults || len(c.Postgres)+len(c.Kafka)+len(c.MongoDB)+len(c.Loki)+len(c.Tempo) != 5 || len(c.HTTPServer.Tokens) != 1 {
+	if c.Limits != Defaults || len(c.Postgres)+len(c.Kafka)+len(c.MongoDB)+len(c.Loki)+len(c.Tempo) != 5 || len(c.HTTPServer.Tokens) != 1 ||
+		len(c.Postgres[0].Queries) != 1 || len(c.MongoDB[0].Queries) != 1 {
 		t.Fatalf("%+v", c)
 	}
 }
