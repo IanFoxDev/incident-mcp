@@ -19,7 +19,7 @@ Over stdio, with the image:
 claude mcp add incident -- docker run -i --rm \
   -v "$PWD/incident-mcp.yaml:/etc/incident-mcp.yaml:ro" \
   -e ORDERS_PG_PASSWORD \
-  ghcr.io/ianfoxdev/incident-mcp:0.1 serve -config /etc/incident-mcp.yaml
+  ghcr.io/ianfoxdev/incident-mcp:0.2 serve -config /etc/incident-mcp.yaml
 ```
 
 Or in `.mcp.json` at the root of a repository, shared with the team; Claude Code
@@ -64,7 +64,7 @@ Over stdio:
       "args": ["run", "-i", "--rm",
                "-v", "${userHome}/incident-mcp.yaml:/etc/incident-mcp.yaml:ro",
                "-e", "ORDERS_PG_PASSWORD",
-               "ghcr.io/ianfoxdev/incident-mcp:0.1", "serve", "-config", "/etc/incident-mcp.yaml"],
+               "ghcr.io/ianfoxdev/incident-mcp:0.2", "serve", "-config", "/etc/incident-mcp.yaml"],
       "env": { "ORDERS_PG_PASSWORD": "${env:ORDERS_PG_PASSWORD}" }
     }
   }
