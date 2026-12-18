@@ -22,7 +22,7 @@ left out when only one source of that kind is configured.
 |---|---|---|
 | `pg_activity` | `min_seconds`, `limit` | sessions running or in a transaction, oldest transaction first: state, wait, how long the transaction and the query have run, who blocks them, the query with its values replaced by `$n` |
 | `pg_blocking` | | lock chains: each session that blocks others and is not blocked itself, with the sessions behind it and the lock each one waits for |
-| `pg_top_statements` | `order_by` (`total_time`, `mean_time`, `calls`, `rows`, `shared_blocks_read`), `limit` | the costliest statements from `pg_stat_statements` |
+| `pg_top_statements` | `order_by` (`total_time`, `mean_time`, `calls`, `rows`, `shared_blocks_read`), `limit`, `window_seconds` | the costliest statements from `pg_stat_statements`, since the last reset or in a window of a few seconds |
 | `pg_explain` | `query_id` | the generic plan of a statement, without running it (PostgreSQL 16+) |
 
 ## Named queries

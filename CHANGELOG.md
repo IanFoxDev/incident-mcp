@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `pg_top_statements` takes `window_seconds`: the statements that ran between
+  two readings, and how many times slower than before each is (`slower_x`).
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

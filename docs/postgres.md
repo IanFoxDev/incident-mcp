@@ -71,8 +71,19 @@ when there is one database.
 |---|---|
 | `pg_activity` | Who is running what. Sessions that are active or in a transaction, oldest transaction first, with state, wait event, transaction and query age, time in the current state, and the pids that block them. `min_seconds` hides young ones. |
 | `pg_blocking` | Who blocks whom. Lock chains in tree order: the session at the head (often `idle in transaction`), then the sessions behind it with their depth and the lock each waits for. |
-| `pg_top_statements` | What costs the most. `pg_stat_statements` ordered by `total_time`, `mean_time`, `calls`, `rows` or `shared_blocks_read`, since the last reset. |
+| `pg_top_statements` | What costs the most. `pg_stat_statements` ordered by `total_time`, `mean_time`, `calls`, `rows` or `shared_blocks_read`, since the last reset, or with `window_seconds` only what ran in the window. |
 | `pg_explain` | Why it is slow. `EXPLAIN (GENERIC_PLAN)` of a statement by its `query_id`: the plan without running the statement and without parameter values. |
+
+### What is slow now
+
+`pg_stat_statements` counts since its last reset, so a statement that became slow
+five minutes ago can sit far down the list. With `window_seconds` the tool reads
+the counters twice and returns the difference: the calls, time and blocks of that
+window only. `slower_x` is the mean time in the window divided by the mean before
+it, for statements with at least 10 earlier calls.
+
+A statement is counted when it ends, so one that is still running is not in the
+window: `pg_activity` shows it. Statements of the server's own role are left out.
 
 ### Query text
 
