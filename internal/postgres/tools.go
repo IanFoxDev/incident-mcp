@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,7 +41,9 @@ func Register(s *server.Server, dbs []*DB) {
 	server.Add(s, &mcp.Tool{
 		Name: "pg_top_statements",
 		Description: "The statements that cost the most since pg_stat_statements was last reset: calls, total and mean " +
-			"time, rows, cache hits and reads. Pass a query_id to pg_explain to see its plan." + src,
+			"time, rows, cache hits and reads. With window_seconds, only what ran in the next few seconds, and how many " +
+			"times slower than before each statement is (slower_x): the way to see what costs the most now. Pass a " +
+			"query_id to pg_explain to see its plan." + src,
 	}, t.topStatements)
 	server.Add(s, &mcp.Tool{
 		Name: "pg_explain",
@@ -355,7 +358,11 @@ type Statement struct {
 	BlocksHit   int64   `json:"shared_blocks_hit"`
 	BlocksRead  int64   `json:"shared_blocks_read"`
 	TempWritten int64   `json:"temp_blocks_written,omitempty"`
-	Query       string  `json:"query"`
+	// EarlierMeanMS is the mean before the window and SlowerX how many times the
+	// mean in the window is that. Both need a window and enough earlier calls.
+	EarlierMeanMS float64 `json:"earlier_mean_ms,omitempty"`
+	SlowerX       float64 `json:"slower_x,omitempty"`
+	Query         string  `json:"query"`
 }
 
 // TopInput are the options of pg_top_statements.
@@ -363,15 +370,20 @@ type TopInput struct {
 	Source  string `json:"source,omitempty" jsonschema:"database name; may be left out when only one is configured"`
 	OrderBy string `json:"order_by,omitempty" jsonschema:"total_time (default), mean_time, calls, rows or shared_blocks_read"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"most statements to return; capped by the server limit"`
+	// WindowSeconds is 0 for the totals since the last reset.
+	WindowSeconds float64 `json:"window_seconds,omitempty" jsonschema:"measure twice this many seconds apart and return only what ran in between; default 0, the totals since the last reset; at most half the call timeout"`
 }
 
 // TopResult is the answer of pg_top_statements.
 type TopResult struct {
 	Source string `json:"source"`
-	// Since is when the statistics were last reset; the numbers are totals since.
-	Since      string      `json:"since,omitempty"`
-	OrderBy    string      `json:"order_by"`
-	Statements []Statement `json:"statements"`
+	// Since is when the statistics were last reset. Without a window the numbers
+	// are totals since.
+	Since string `json:"since,omitempty"`
+	// WindowSeconds is the time between two readings the numbers are for.
+	WindowSeconds float64     `json:"window_seconds,omitempty"`
+	OrderBy       string      `json:"order_by"`
+	Statements    []Statement `json:"statements"`
 }
 
 // Rows is the number of statements.
@@ -414,10 +426,16 @@ func (t *tools) topStatements(ctx context.Context, in TopInput) (TopResult, erro
 		})
 		return TopResult{}, fmt.Errorf("order_by %q: use one of %s", in.OrderBy, strings.Join(keys, ", "))
 	}
-	r := TopResult{Source: d.Name, OrderBy: in.OrderBy, Statements: []Statement{}}
+	if half := time.Duration(t.s.Limits().Timeout).Seconds() / 2; in.WindowSeconds > half || in.WindowSeconds < 0 {
+		return TopResult{}, fmt.Errorf("window_seconds must be between 0 and %g, half the call timeout", half)
+	}
+	r := TopResult{Source: d.Name, OrderBy: in.OrderBy, WindowSeconds: in.WindowSeconds, Statements: []Statement{}}
 	schema := pgx.Identifier{d.statements}.Sanitize()
 	err = d.read(ctx, func(tx pgx.Tx) error {
 		_ = tx.QueryRow(ctx, `SELECT to_char(stats_reset AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') FROM `+schema+`.pg_stat_statements_info`).Scan(&r.Since)
+		if in.WindowSeconds > 0 {
+			return nil
+		}
 		rows, _ := tx.Query(ctx, `
 			SELECT s.queryid::text, coalesce(db.datname, ''), coalesce(s.userid::regrole::text, ''), s.calls,
 			       round(s.total_exec_time::numeric, 1)::float8, round(s.mean_exec_time::numeric, 2)::float8, s.rows,
@@ -437,6 +455,10 @@ func (t *tools) topStatements(ctx context.Context, in TopInput) (TopResult, erro
 		r.Statements = append(r.Statements, s...)
 		return err
 	})
+	if err == nil && in.WindowSeconds > 0 {
+		window := time.Duration(in.WindowSeconds * float64(time.Second))
+		r.Statements, err = d.statementsInWindow(ctx, window, in.OrderBy, t.rows(in.Limit))
+	}
 	return r, err
 }
 
