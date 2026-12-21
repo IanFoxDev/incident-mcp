@@ -23,9 +23,51 @@ func TestCountersSince(t *testing.T) {
 	}
 }
 
+func TestNotable(t *testing.T) {
+	got := notable([]Statement{{QueryID: "1", TotalMS: 900}, {QueryID: "2", TotalMS: 30}, {QueryID: "3", TotalMS: 29.9}}, 3*time.Second)
+	if len(got) != 2 || got[1].QueryID != "2" {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestSnapshotShowsCostlyStatements(t *testing.T) {
+	l := newLab(t)
+	cs, _ := serve(t, l)
+	// PostgreSQL 18 counts the same statement on tables of the same name in
+	// different schemas as one, so another test's calls would show here.
+	l.exec("SELECT pg_stat_statements_reset()")
+	c := l.conn("lab-app")
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			_, _ = c.Exec(ctx, "SELECT pg_sleep(0.1) FROM "+l.schema+".orders WHERE id = 1", pgx.QueryExecModeSimpleProtocol)
+		}
+	}()
+	defer func() { stop(); <-done; _ = c.Close(context.Background()) }()
+
+	var snap struct {
+		Parts []struct{ Data Snapshot }
+	}
+	if e := call(t, cs, "incident_snapshot", nil, &snap); e != "" {
+		t.Fatal(e)
+	}
+	s := snap.Parts[0].Data
+	if s.CostlyNote != "" || s.SampleSeconds <= 0 || len(s.Costly) == 0 || len(s.Costly) > snapshotStatements {
+		t.Fatalf("snapshot %+v", s)
+	}
+	if top := s.Costly[0]; !strings.Contains(top.Query, "FROM "+l.schema+".orders WHERE id = $") || top.Calls < 5 || top.QueryID == "" {
+		t.Errorf("costliest %+v", top)
+	}
+}
+
 func TestTopStatementsInAWindow(t *testing.T) {
 	l := newLab(t)
 	cs, _ := serve(t, l)
+	// PostgreSQL 18 counts the same statement on tables of the same name in
+	// different schemas as one, so another test's calls would show here.
+	l.exec("SELECT pg_stat_statements_reset()")
 	c := l.conn("lab-app")
 	defer func() { _ = c.Close(context.Background()) }()
 	run := func(sql string) error {

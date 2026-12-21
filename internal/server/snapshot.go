@@ -40,8 +40,9 @@ func (s *Server) AddPart(p Part) {
 	s.snapshotOnce.Do(func() {
 		Add(s, &mcp.Tool{
 			Name: "incident_snapshot",
-			Description: "Every configured source at once over the last since_minutes: PostgreSQL lock chains and long " +
-				"transactions, Kafka groups that lag and topics that are unhealthy, Loki error groups, and with " +
+			Description: "Every configured source at once over the last since_minutes: PostgreSQL lock chains, long " +
+				"transactions and the statements that take the most time right now (costly, with slower_x against " +
+				"their own past), Kafka groups that lag and topics that are unhealthy, Loki error groups, and with " +
 				"trace_id the trace and its log lines. The first call in an incident; then use each source's own " +
 				"tools for detail. A source that fails says why and the others still answer.",
 		}, s.snapshot)

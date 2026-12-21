@@ -85,6 +85,12 @@ func (s *Server) Masker() *mask.Masker { return s.mask }
 // Limits are the caps a tool applies while it reads, such as LIMIT in a query.
 func (s *Server) Limits() config.Limits { return s.limits }
 
+// SampleWindow is how long a snapshot waits between two readings of counters:
+// 3 seconds, or half the call timeout when that is shorter.
+func (s *Server) SampleWindow() time.Duration {
+	return min(3*time.Second, time.Duration(s.limits.Timeout)/2)
+}
+
 // Cut keeps the first n rows and says how many it dropped, for a result to tell
 // the agent it was cut.
 func Cut[T any](rows []T, n int) ([]T, int) {

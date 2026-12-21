@@ -57,17 +57,25 @@ func Register(s *server.Server, dbs []*DB) {
 	}
 }
 
-// Snapshot is what incident_snapshot shows of a database: what holds locks
-// and what has been open too long, as it is now; the window does not apply.
+// Snapshot is what incident_snapshot shows of a database: what holds locks,
+// what has been open too long and what costs the most, as it is now; the
+// snapshot's since_minutes does not apply.
 type Snapshot struct {
 	LockChains []Blocker `json:"lock_chains"`
 	Waiting    int       `json:"waiting"`
 	// LongTransactions are the 10 oldest transactions open for 30 seconds or more.
 	LongTransactions []Session `json:"long_transactions"`
+	// SampleSeconds is the time Costly was measured over.
+	SampleSeconds float64 `json:"sample_seconds,omitempty"`
+	// Costly are the 5 statements that took the most time in the sample. Those
+	// that took less than 1% of it are left out.
+	Costly []Statement `json:"costly"`
+	// CostlyNote is why Costly could not be measured.
+	CostlyNote string `json:"costly_note,omitempty"`
 }
 
-// Rows is the number of sessions.
-func (s Snapshot) Rows() int { return len(s.LockChains) + len(s.LongTransactions) }
+// Rows is the number of sessions and statements.
+func (s Snapshot) Rows() int { return len(s.LockChains) + len(s.LongTransactions) + len(s.Costly) }
 
 // Masked is zero, as for the tools it comes from.
 func (Snapshot) Masked() int { return 0 }
@@ -84,7 +92,33 @@ func (t *tools) snapshot(ctx context.Context, source string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return Snapshot{LockChains: b.Sessions, Waiting: b.Waiting, LongTransactions: a.Sessions}, nil
+	s := Snapshot{LockChains: b.Sessions, Waiting: b.Waiting, LongTransactions: a.Sessions, Costly: []Statement{}}
+	d, err := t.db(source)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if d.statements == "" {
+		s.CostlyNote = "pg_stat_statements is not installed in this database"
+		return s, nil
+	}
+	window := t.s.SampleWindow()
+	costly, err := d.statementsInWindow(ctx, window, "total_time", snapshotStatements)
+	if err != nil {
+		// The locks are already known: they are worth more than the cost.
+		s.CostlyNote = err.Error()
+		return s, nil
+	}
+	s.SampleSeconds = window.Seconds()
+	s.Costly = notable(costly, window)
+	return s, nil
+}
+
+const snapshotStatements = 5
+
+// notable drops statements that took less than 1% of the window.
+func notable(all []Statement, window time.Duration) []Statement {
+	least := float64(window.Milliseconds()) / 100
+	return slices.DeleteFunc(all, func(s Statement) bool { return s.TotalMS < least })
 }
 
 type tools struct {
