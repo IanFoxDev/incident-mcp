@@ -3,7 +3,7 @@ module github.com/ianfoxdev/incident-mcp
 go 1.26.0
 
 require (
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/twmb/franz-go v1.22.4
