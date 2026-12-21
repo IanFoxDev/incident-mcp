@@ -29,6 +29,7 @@ type api struct {
 	mu       sync.Mutex
 	held     pgx.Tx             // the transaction the lock scenario leaves open
 	stopScan context.CancelFunc // ends the lookups of the mongo-scan scenario
+	stopSlow context.CancelFunc // ends the lookups of the slow-query scenario
 }
 
 func (a *api) serve(ctx context.Context, listen string) error {
@@ -118,7 +119,7 @@ func (a *api) scenario(w http.ResponseWriter, r *http.Request) {
 	case "poison":
 		err = a.poison(ctx, out)
 	case "slow-query":
-		err = a.slowQuery(ctx)
+		a.slowQuery(ctx)
 	case "double-charge":
 		err = a.doubleCharge(ctx, out)
 	case "mongo-scan":
@@ -196,17 +197,26 @@ func (a *api) poison(ctx context.Context, out map[string]any) error {
 	return nil
 }
 
-// slowQuery looks orders up by email, which has no index: each lookup reads the
-// whole table.
-func (a *api) slowQuery(ctx context.Context) error {
-	for i := range 20 {
-		rows, err := a.db.Query(ctx, `SELECT id, status FROM orders WHERE customer_email = $1`, fmt.Sprintf("customer%d@example.com", i*997))
-		if err != nil {
-			return err
-		}
-		rows.Close()
+// slowQuery looks orders up by email for a minute, two at a time. The column
+// has no index, so each lookup reads the whole table.
+func (a *api) slowQuery(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopSlow != nil {
+		a.stopSlow()
 	}
-	return nil
+	ctx, a.stopSlow = context.WithTimeout(ctx, time.Minute)
+	for range 2 {
+		go func() {
+			for i := 0; ctx.Err() == nil; i++ {
+				_, err := a.db.Exec(ctx, `SELECT id, status FROM orders WHERE customer_email = $1`, fmt.Sprintf("customer%d@example.com", i*997))
+				if err != nil && ctx.Err() == nil {
+					a.log.ErrorContext(ctx, "order lookup failed", "error", err)
+					time.Sleep(time.Second)
+				}
+			}
+		}()
+	}
 }
 
 // doubleCharge publishes one order twice, the way a producer does when the
@@ -263,6 +273,10 @@ func (a *api) reset(ctx context.Context) error {
 	if a.stopScan != nil {
 		a.stopScan()
 		a.stopScan = nil
+	}
+	if a.stopSlow != nil {
+		a.stopSlow()
+		a.stopSlow = nil
 	}
 	a.mu.Unlock()
 	_, err := a.db.Exec(ctx, `UPDATE lab_settings SET value = 0 WHERE key = 'charge_delay_ms'`)

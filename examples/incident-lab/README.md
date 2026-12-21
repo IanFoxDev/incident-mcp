@@ -48,10 +48,10 @@ curl -X POST localhost:58081/_lab/scenario/lock
 | `lock` | a request updates order 1 and never commits; two more updates of it wait | `pg_blocking`: the head of the chain is `idle in transaction`, from `orders-api` |
 | `lag` | the payment provider answers in 1.5 s; 60 orders arrive at once | `kafka_lag`: group `billing` behind and consuming under 1 a second; `logs_errors`: `psp call failed: timeout after <n>ms` |
 | `poison` | an order with `"amount_cents": "twelve"` and a card number in it | `kafka_peek orders.dlq`: the message with the reason in a header, card and email masked; `trace_get`: the span in billing that failed |
-| `slow-query` | orders are looked up by email, which has no index | `pg_top_statements`, then `pg_explain`: `Seq Scan on orders` |
+| `slow-query` | for a minute, orders are looked up by email, which has no index | `incident_snapshot`: the lookup is first in `costly`; `pg_explain` by its `query_id`: `Seq Scan on orders` |
 | `double-charge` | the publish of an order times out and is retried; billing charges the order once per message | `find_order`: two succeeded charges with different PSP references; `order_timeline`: two `charge_succeeded` events; `logs_query` by the `trace_id` in the response: `publish timed out, retrying` |
 | `mongo-scan` | for a minute, order events are looked up by `psp_ref`, which has no index | `mongo_ops`: `COLLSCAN` on `shop.order_events` from `orders-api`, the filter as `{"psp_ref": "?"}`; `mongo_indexes`: no index on `psp_ref` |
-| `reset` | mends `lock`, `lag` and `mongo-scan` | |
+| `reset` | mends `lock`, `lag`, `slow-query` and `mongo-scan` | |
 
 `find_order` and `order_timeline` are [named queries](../../docs/named-queries.md)
 in [incident-mcp.yaml](incident-mcp.yaml): the lab's operator wrote them, the

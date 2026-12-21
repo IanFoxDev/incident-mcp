@@ -293,26 +293,25 @@ func TestPoison(t *testing.T) {
 func TestSlowQuery(t *testing.T) {
 	a := connect(t)
 	scenario(t, "slow-query")
-	var top struct {
-		Statements []struct {
-			QueryID string `json:"query_id"`
-			Calls   int64
-			Query   string
+	// The first call an agent makes names the statement, and its plan is one more.
+	type partOf struct {
+		Kind string
+		Data struct {
+			Costly []struct {
+				QueryID string `json:"query_id"`
+				Calls   int64
+				Query   string
+			}
 		}
 	}
-	a.call("pg_top_statements", map[string]any{"order_by": "total_time"}, &top)
-	i := slices.IndexFunc(top.Statements, func(s struct {
-		QueryID string `json:"query_id"`
-		Calls   int64
-		Query   string
-	}) bool {
-		return strings.Contains(s.Query, "WHERE customer_email = $1")
-	})
-	if i < 0 || i > 2 {
-		t.Fatalf("lookup by email is not among the top statements: %+v", top.Statements)
+	var snap struct{ Parts []partOf }
+	text := a.call("incident_snapshot", nil, &snap)
+	costly := part(t, snap.Parts, "postgres").Data.Costly
+	if len(costly) == 0 || !strings.Contains(costly[0].Query, "WHERE customer_email = $1") {
+		t.Fatalf("lookup by email is not the costliest statement of the snapshot: %s", text)
 	}
 	var plan struct{ Plan []string }
-	a.call("pg_explain", map[string]any{"query_id": top.Statements[i].QueryID}, &plan)
+	a.call("pg_explain", map[string]any{"query_id": costly[0].QueryID}, &plan)
 	if !strings.Contains(strings.Join(plan.Plan, "\n"), "Seq Scan on orders") {
 		t.Fatalf("plan %v", plan.Plan)
 	}
