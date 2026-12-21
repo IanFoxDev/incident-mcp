@@ -10,6 +10,12 @@ All notable changes are listed here. The format follows
 
 - `pg_top_statements` takes `window_seconds`: the statements that ran between
   two readings, and how many times slower than before each is (`slower_x`).
+- `incident_snapshot` shows the PostgreSQL statements that take the most time
+  right now (`costly`). It takes at least 3 seconds because of that.
+
+### Changed
+
+- The lab's `slow-query` scenario runs for a minute instead of one burst.
 
 ## [0.2.0] - 2026-12-16
 
