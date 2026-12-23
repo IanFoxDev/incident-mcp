@@ -50,8 +50,13 @@ func TestSnapshotShowsCostlyStatements(t *testing.T) {
 	var snap struct {
 		Parts []struct{ Data Snapshot }
 	}
+	start := time.Now()
 	if e := call(t, cs, "incident_snapshot", nil, &snap); e != "" {
 		t.Fatal(e)
+	}
+	// One sample, read while the rest is: not the sample plus the rest.
+	if took := time.Since(start); took > 3*time.Second+time.Second {
+		t.Errorf("the snapshot took %v", took)
 	}
 	s := snap.Parts[0].Data
 	if s.CostlyNote != "" || s.SampleSeconds <= 0 || len(s.Costly) == 0 || len(s.Costly) > snapshotStatements {

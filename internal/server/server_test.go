@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -354,5 +355,37 @@ func TestSnapshot(t *testing.T) {
 	}
 	if res := call(t, cs, "incident_snapshot", map[string]any{"trace_id": "nope"}); !res.IsError {
 		t.Fatal("bad trace id accepted")
+	}
+}
+
+// Sources that each wait for a sample wait at the same time.
+func TestSnapshotReadsSourcesTogether(t *testing.T) {
+	s := newServer(t, config.Defaults, audit.New(io.Discard), nil)
+	for _, name := range []string{"orders", "events", "shop"} {
+		s.AddPart(Part{Source: name, Kind: "postgres", Read: func(context.Context, Window) (any, error) {
+			time.Sleep(s.SampleWindow())
+			return pgPart{QueryID: "1"}, nil
+		}})
+	}
+	cs := connect(t, s)
+	start := time.Now()
+	if res := call(t, cs, "incident_snapshot", nil); res.IsError {
+		t.Fatal(text(res))
+	}
+	if took := time.Since(start); took > s.SampleWindow()+time.Second {
+		t.Errorf("three sources took %v", took)
+	}
+}
+
+func TestSampleWindow(t *testing.T) {
+	short := config.Defaults
+	short.Timeout = config.Duration(4 * time.Second)
+	for _, c := range []struct {
+		limits config.Limits
+		want   time.Duration
+	}{{config.Defaults, 3 * time.Second}, {short, 2 * time.Second}} {
+		if got := newServer(t, c.limits, audit.New(io.Discard), nil).SampleWindow(); got != c.want {
+			t.Errorf("timeout %v: window %v, want %v", c.limits.Timeout, got, c.want)
+		}
 	}
 }

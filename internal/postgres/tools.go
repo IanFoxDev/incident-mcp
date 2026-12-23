@@ -84,6 +84,23 @@ func (Snapshot) Masked() int { return 0 }
 func (Snapshot) IDKeys() []string { return []string{"query_id"} }
 
 func (t *tools) snapshot(ctx context.Context, source string) (Snapshot, error) {
+	d, err := t.db(source)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	// The sample is taken while the locks are read, not after.
+	window := t.s.SampleWindow()
+	var costly []Statement
+	costErr := errors.New("pg_stat_statements is not installed in this database")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if d.statements != "" {
+			costly, costErr = d.statementsInWindow(ctx, window, "total_time", snapshotStatements)
+		}
+	}()
+	defer func() { <-done }()
+
 	b, err := t.blocking(ctx, BlockingInput{Source: source})
 	if err != nil {
 		return Snapshot{}, err
@@ -93,19 +110,10 @@ func (t *tools) snapshot(ctx context.Context, source string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	s := Snapshot{LockChains: b.Sessions, Waiting: b.Waiting, LongTransactions: a.Sessions, Costly: []Statement{}}
-	d, err := t.db(source)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if d.statements == "" {
-		s.CostlyNote = "pg_stat_statements is not installed in this database"
-		return s, nil
-	}
-	window := t.s.SampleWindow()
-	costly, err := d.statementsInWindow(ctx, window, "total_time", snapshotStatements)
-	if err != nil {
-		// The locks are already known: they are worth more than the cost.
-		s.CostlyNote = err.Error()
+	<-done
+	if costErr != nil {
+		// The locks are known: they are worth more than the cost.
+		s.CostlyNote = costErr.Error()
 		return s, nil
 	}
 	s.SampleSeconds = window.Seconds()
