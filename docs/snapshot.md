@@ -6,7 +6,7 @@ things worth seeing first, at once, and returns them in one answer:
 | Source | What it shows |
 |---|---|
 | PostgreSQL | lock chains as they are now, the 10 oldest transactions open for 30 seconds or more, and in `costly` the 5 statements that took the most time over 3 seconds |
-| MongoDB | the 10 longest operations and open transactions of 10 seconds or more, how many wait for a lock, and members more than 10 seconds behind or unhealthy |
+| MongoDB | the 10 longest operations and open transactions of 10 seconds or more, how many wait for a lock, members more than 10 seconds behind or unhealthy, in `collscans` the collections that running operations read whole, and in `busy` the 5 collections that took the most time over 3 seconds |
 | Kafka | the 10 consumer groups furthest behind, measured once, and topics with under-replicated or leaderless partitions |
 | Loki | the 10 largest error groups over the window, and with `trace_id` the newest 20 lines that hold it |
 | Tempo | with `trace_id`, the trace as a tree: errors and the critical path first, at most 15 spans |
@@ -37,6 +37,19 @@ difference is what ran in between. So the snapshot takes at least 3 seconds
 
 Statements that took less than 1% of the sample are left out, so `costly` is
 empty on a quiet database. When it cannot be measured, `costly_note` says why.
+
+MongoDB keeps no statistics by statement, only by collection, so its part
+says where the time goes, not what got slower:
+
+- `busy` is `top` read twice over the same sample: time and operations per
+  collection, the 5 busiest that took 1% of the sample or more.
+- `collscans` counts the operations running now that read a collection whole,
+  however young. A lookup that takes 100 ms never shows among the long
+  operations, but eight of them at a time do show here.
+
+`top` needs `clusterMonitor` and a `mongod`: through `mongos`, `busy_note` says
+so and the rest of the part still answers. Like `pg_stat_statements`, `top`
+counts an operation when it ends.
 
 ## Size
 

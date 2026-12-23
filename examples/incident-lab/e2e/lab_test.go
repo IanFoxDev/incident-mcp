@@ -400,6 +400,26 @@ func TestMongoScan(t *testing.T) {
 		}
 		return nil
 	})
+	// The snapshot points at the collection without a filter or a lookup.
+	type mongoPart struct {
+		Kind string
+		Data struct {
+			Scans []struct {
+				NS  string
+				Ops int
+			} `json:"collscans"`
+			Busy []struct{ NS string }
+		}
+	}
+	eventually(t, "incident_snapshot", func() error {
+		var snap struct{ Parts []mongoPart }
+		text := a.call("incident_snapshot", nil, &snap)
+		p := part(t, snap.Parts, "mongodb").Data
+		if len(p.Scans) == 0 || p.Scans[0].NS != "shop.order_events" || len(p.Busy) == 0 || p.Busy[0].NS != "shop.order_events" {
+			return fmt.Errorf("order_events is not first in collscans and busy: %s", text)
+		}
+		return nil
+	})
 	var idx struct{ Indexes []struct{ Key string } }
 	a.call("mongo_indexes", map[string]any{"database": "shop", "collection": "order_events"}, &idx)
 	for _, i := range idx.Indexes {
