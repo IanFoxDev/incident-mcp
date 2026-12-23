@@ -122,6 +122,70 @@ and a cost that grew without failing anything does not show there at all.
 - A runbook line for agents: when the snapshot shows an incident that is
   over, check the statements and collections before stopping.
 
+## Second run, with cost in the snapshot
+
+On 2026-12-23, after `incident_snapshot` learned to show cost
+([ADR 0004](adr/0004-cost-is-measured-inside-the-call.md)): `costly` for
+PostgreSQL, `busy` and `collscans` for MongoDB. Same setup, same question, same
+model. This time all seven sessions ran one after another on one lab, the hard
+case from the first run, with no fresh-lab retries.
+
+Two things differ from the first run, so the comparison is not exact:
+
+- `slow-query` now runs for a minute. Before, it was a burst of 20 lookups that
+  was over before the agent's first call, so only totals since the reset could
+  show it.
+- The support ticket was worded again from the description above; the first
+  run's exact text was not kept.
+
+| Scenario, in order | Found | Tool calls | Time | Cost |
+|---|---|---|---|---|
+| `lock` | yes | 9 | 34 s | $0.14 |
+| `lag` | yes | 16 | 52 s | $0.16 |
+| `poison` | yes | 14 | 43 s | $0.18 |
+| `slow-query` | **seen, not called the cause** | 14 | 46 s | $0.19 |
+| `double-charge` | yes | 12 | 39 s | $0.20 |
+| `double-charge`, support ticket | yes | 6 | 24 s | $0.08 |
+| `mongo-scan` | yes | 15 | 39 s | $0.21 |
+
+86 tool calls, $1.16 in all, no call failed. In the first run the same order
+found 5 of 7.
+
+**mongo-scan** is the clear change. The snapshot said it before any other
+call: `shop.order_events` first in `busy` with 25.7 s of read time in a 3 s
+sample, 8 operations on it in `collscans`. The agent still put the double charge
+from the session before first, as the more serious problem, and listed the scan
+as the third, with `mongo_ops` and `mongo_indexes` behind it and an index on
+`psp_ref` as the fix.
+
+**slow-query** is half a result. The snapshot showed the lookup by email as the
+only entry in `costly`, and the agent went straight to `pg_explain` and read
+the full scan. Then it wrote the lookup up as "a side finding, not the cause",
+about 10 ms a call and "no slower than before", and spent the rest of the
+session on the PSP timeouts left in the logs. That reading came from the
+snapshot:
+
+```json
+{"calls": 589, "total_ms": 5876.4, "mean_ms": 9.98, "earlier_mean_ms": 10.4, "slower_x": 1}
+```
+
+`slower_x` was 1 because the scenario had started five seconds before the
+snapshot, and the statement had never run before the scenario: its whole past
+was the incident. A new code path without an index looks like this in
+production too. The number that mattered was `total_ms`: 5.9 s of work in a 3 s
+sample, two sessions doing nothing else. The agent did not do that division,
+and the snapshot did not do it for it.
+
+### What changes after the second run
+
+- `costly` should say the load in a word the agent cannot read as "fine": the
+  average number of sessions busy with the statement over the sample (here
+  2.0), next to `slower_x`.
+- `slower_x` should be left out when the statement has no past from before the
+  incident, rather than shown as 1. PostgreSQL 17 keeps when each entry was
+  first seen (`stats_since`), which tells a statement that is new from one that
+  is old.
+
 ## Run it yourself
 
 ```sh
