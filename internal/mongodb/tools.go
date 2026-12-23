@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -445,20 +446,38 @@ func (t *tools) top(ctx context.Context, in TopInput) (TopResult, error) {
 	if half := time.Duration(t.s.Limits().Timeout).Seconds() / 2; window > half || window < 0 {
 		return TopResult{}, fmt.Errorf("window_seconds must be between 0 and %g, half the call timeout", half)
 	}
+	all, err := d.busy(ctx, time.Duration(window*float64(time.Second)))
+	if err != nil {
+		return TopResult{}, err
+	}
+	r := TopResult{Source: d.Name, WindowSeconds: window, Collections: []Busy{}}
+	limit := t.rows(in.Limit)
+	if len(all) > limit {
+		r.More = len(all) - limit
+		all = all[:limit]
+	}
+	r.Collections = append(r.Collections, all...)
+	return r, nil
+}
+
+// busy reads top twice, window apart, and returns the collections that took
+// time in between, the busiest first. With no window it returns the totals.
+func (d *Deployment) busy(ctx context.Context, window time.Duration) ([]Busy, error) {
 	before := map[string]topEntry{}
 	if window > 0 {
+		var err error
 		if before, err = d.topOnce(ctx); err != nil {
-			return TopResult{}, err
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
-			return TopResult{}, ctx.Err()
-		case <-time.After(time.Duration(window * float64(time.Second))):
+			return nil, ctx.Err()
+		case <-time.After(window):
 		}
 	}
 	after, err := d.topOnce(ctx)
 	if err != nil {
-		return TopResult{}, err
+		return nil, err
 	}
 	var all []Busy
 	for ns, a := range after {
@@ -483,14 +502,7 @@ func (t *tools) top(ctx context.Context, in TopInput) (TopResult, error) {
 		}
 		return all[i].NS < all[j].NS
 	})
-	r := TopResult{Source: d.Name, WindowSeconds: window, Collections: []Busy{}}
-	limit := t.rows(in.Limit)
-	if len(all) > limit {
-		r.More = len(all) - limit
-		all = all[:limit]
-	}
-	r.Collections = append(r.Collections, all...)
-	return r, nil
+	return all, nil
 }
 
 // isInternal reports whether a namespace is the server's own.
@@ -775,11 +787,27 @@ type Snapshot struct {
 	Waiting int `json:"waiting_for_lock"`
 	// Lagging are the members more than 10 seconds behind the primary, or unhealthy.
 	Lagging []Member `json:"lagging,omitempty"`
-	Note    string   `json:"note,omitempty"`
+	// Scans are the collections that operations running now read whole
+	// (COLLSCAN), however young the operations are.
+	Scans []Scan `json:"collscans,omitempty"`
+	// SampleSeconds is the time Busy was measured over.
+	SampleSeconds float64 `json:"sample_seconds,omitempty"`
+	// Busy are the 5 collections the server spent the most time on in the
+	// sample. Those under 1% of it are left out.
+	Busy []Busy `json:"busy"`
+	// BusyNote is why Busy could not be measured.
+	BusyNote string `json:"busy_note,omitempty"`
+	Note     string `json:"note,omitempty"`
 }
 
-// Rows is the number of operations and members.
-func (s Snapshot) Rows() int { return len(s.Ops) + len(s.Lagging) }
+// Scan is how many running operations read one collection whole.
+type Scan struct {
+	NS  string `json:"ns"`
+	Ops int    `json:"ops"`
+}
+
+// Rows is the number of operations, members and collections.
+func (s Snapshot) Rows() int { return len(s.Ops) + len(s.Lagging) + len(s.Scans) + len(s.Busy) }
 
 // Masked is zero, as for the tools it comes from.
 func (Snapshot) Masked() int { return 0 }
@@ -788,11 +816,36 @@ func (Snapshot) Masked() int { return 0 }
 func (Snapshot) IDKeys() []string { return []string{"opid", "connection_id"} }
 
 func (t *tools) snapshot(ctx context.Context, d *Deployment) (Snapshot, error) {
+	// top waits for the sample while the rest is read.
+	window := t.s.SampleWindow()
+	var busy []Busy
+	busyErr := d.need("top")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if busyErr == nil {
+			busy, busyErr = d.busy(ctx, window)
+		}
+	}()
+	defer func() { <-done }()
+
 	ops, err := d.ops(ctx, 10, 10)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	s := Snapshot{Ops: ops.Ops}
+	s := Snapshot{Ops: ops.Ops, Busy: []Busy{}}
+	young, err := d.ops(ctx, 0, scanOps)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s.Scans = scans(young.Ops)
+	<-done
+	if busyErr != nil {
+		s.BusyNote = busyErr.Error()
+	} else {
+		s.SampleSeconds = window.Seconds()
+		s.Busy = notable(busy, window)
+	}
 	for _, o := range ops.Ops {
 		if o.WaitingForLock {
 			s.Waiting++
@@ -812,4 +865,36 @@ func (t *tools) snapshot(ctx context.Context, d *Deployment) (Snapshot, error) {
 		}
 	}
 	return s, nil
+}
+
+// scanOps is how many running operations the snapshot looks at for scans.
+const scanOps = 1000
+
+// scans counts the operations that read a collection whole, by collection, the
+// most first.
+func scans(ops []Op) []Scan {
+	n := map[string]int{}
+	for _, o := range ops {
+		if o.PlanSummary == "COLLSCAN" && o.NS != "" {
+			n[o.NS]++
+		}
+	}
+	out := make([]Scan, 0, len(n))
+	for ns, c := range n {
+		out = append(out, Scan{NS: ns, Ops: c})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Ops != out[j].Ops {
+			return out[i].Ops > out[j].Ops
+		}
+		return out[i].NS < out[j].NS
+	})
+	return out[:min(len(out), 5)]
+}
+
+// notable keeps the 5 busiest collections that took 1% of the window or more.
+func notable(all []Busy, window time.Duration) []Busy {
+	least := float64(window.Milliseconds()) / 100
+	all = slices.DeleteFunc(all, func(b Busy) bool { return b.TimeMS < least })
+	return all[:min(len(all), 5)]
 }

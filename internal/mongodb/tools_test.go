@@ -230,6 +230,24 @@ func TestTools(t *testing.T) {
 	if len(snap.Parts) != 1 || snap.Parts[0].Kind != "mongodb" || len(snap.Parts[0].Data.Ops) < 2 || len(snap.Parts[0].Data.Lagging) != 0 {
 		t.Fatalf("snapshot %+v", snap)
 	}
+	if s := snap.Parts[0].Data; s.BusyNote != "" || s.SampleSeconds <= 0 ||
+		!slices.Contains(s.Scans, Scan{NS: "imcp_shop.carts", Ops: 1}) {
+		t.Fatalf("snapshot %+v", s)
+	}
+}
+
+func TestScans(t *testing.T) {
+	ops := []Op{
+		{NS: "a.x", PlanSummary: "COLLSCAN"}, {NS: "b.y", PlanSummary: "COLLSCAN"}, {NS: "b.y", PlanSummary: "COLLSCAN"},
+		{NS: "a.x", PlanSummary: "IXSCAN { user: 1 }"}, {PlanSummary: "COLLSCAN"},
+	}
+	if got := scans(ops); !slices.Equal(got, []Scan{{"b.y", 2}, {"a.x", 1}}) {
+		t.Errorf("scans %+v", got)
+	}
+	busy := []Busy{{NS: "a", TimeMS: 900}, {NS: "b", TimeMS: 30}, {NS: "c", TimeMS: 29}}
+	if got := notable(busy, 3*time.Second); len(got) != 2 || got[1].NS != "b" {
+		t.Errorf("notable %+v", got)
+	}
 }
 
 // Without clusterMonitor the tools that need it say what is missing.
