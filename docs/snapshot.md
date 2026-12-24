@@ -28,11 +28,18 @@ difference is what ran in between. So the snapshot takes at least 3 seconds
 (half of `limits.timeout` when that is less). The reasons are in
 [ADR 0004](adr/0004-cost-is-measured-inside-the-call.md).
 
-- `total_ms` over `sample_seconds` is the load: 6000 ms in 3 seconds is two
-  sessions busy with nothing else.
+- `busy_sessions` is the load: `total_ms` divided by the sample. 2 means two
+  sessions did nothing but this statement for the whole sample, whatever each
+  call took.
 - `slower_x` is the mean time now divided by the statement's mean before. 8 means
-  something changed: a plan, a lock, the size of a table. Near 1 with a large
-  `total_ms`, the statement has always been this slow or is called more often.
+  something changed: a plan, a lock, the size of a table. Near 1 with a high
+  `busy_sessions`, the statement has always been this slow or is called more
+  often.
+- `slower_x` is left out when the statement has no past to compare with: fewer
+  than 10 calls before the sample, or, on PostgreSQL 17 and later, first counted
+  less than 10 minutes before it (`first_seen`). A statement that a new code
+  path started sending a minute ago has only the incident for a past, and 1
+  would read as "as usual".
 - Pass the `query_id` to `pg_explain` for the plan.
 
 Statements that took less than 1% of the sample are left out, so `costly` is

@@ -79,8 +79,13 @@ when there is one database.
 `pg_stat_statements` counts since its last reset, so a statement that became slow
 five minutes ago can sit far down the list. With `window_seconds` the tool reads
 the counters twice and returns the difference: the calls, time and blocks of that
-window only. `slower_x` is the mean time in the window divided by the mean before
-it, for statements with at least 10 earlier calls.
+window only. `busy_sessions` is the time in the window divided by the window:
+how many sessions on average ran nothing else. `slower_x` is the mean time in
+the window divided by the mean before it, for statements with at least 10
+earlier calls. On PostgreSQL 17 and later, where `pg_stat_statements` says when
+it began counting a statement (`first_seen`), `slower_x` also needs that to be
+10 minutes or more before the window. Before 17 a statement that is new since a
+recent reset still gets a `slower_x`, made of the incident itself.
 
 A statement is counted when it ends, so one that is still running is not in the
 window: `pg_activity` shows it. Statements of the server's own role are left out.

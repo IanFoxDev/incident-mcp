@@ -12,6 +12,10 @@ All notable changes are listed here. The format follows
   two readings, and how many times slower than before each is (`slower_x`).
 - `incident_snapshot` shows the PostgreSQL statements that take the most time
   right now (`costly`). It takes at least 3 seconds because of that.
+- `busy_sessions` in windowed statements: how many sessions on average did
+  nothing but the statement. On PostgreSQL 17 and later, `first_seen`, and no
+  `slower_x` for a statement first counted less than 10 minutes before the
+  window.
 - For MongoDB, `incident_snapshot` shows the 5 busiest collections over the
   same sample (`busy`) and the collections that running operations read whole
   (`collscans`).
