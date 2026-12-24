@@ -186,6 +186,30 @@ and the snapshot did not do it for it.
   first seen (`stats_since`), which tells a statement that is new from one that
   is old.
 
+### After the change
+
+`busy_sessions` and the rule for `slower_x` went in, and `slow-query` was run
+once more the same way: a fresh lab, `lock`, `lag`, `poison` and
+`double-charge` run first without an agent so that their logs were there, then
+one session. The snapshot gave:
+
+```json
+{"calls": 597, "total_ms": 5866.2, "mean_ms": 9.83, "busy_sessions": 2, "first_seen": "2026-12-24T08:05:47Z"}
+```
+
+No `slower_x`: the statement was first counted seconds before. The agent
+listed the lookup as a problem this time, "keeps about 2 sessions busy ... it
+wastes database capacity", with the plan from `pg_explain` and an index on
+`orders(customer_email)` as the fix: 14 calls, 52 s, $0.27. It still put the
+double charge from the logs first, and called the lookup one of three smaller
+problems. That order is fair: a customer charged twice matters more than two
+busy sessions. It did not use `first_seen` to say the lookup had started a
+minute ago, which is the fact that makes it the incident of the moment.
+
+With that, all seven scenarios are found in a row, by the rule used for
+`mongo-scan` above: named with the right evidence and fix, not necessarily
+first.
+
 ## Run it yourself
 
 ```sh
