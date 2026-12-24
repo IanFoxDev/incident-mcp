@@ -27,6 +27,9 @@ type DB struct {
 	// statements is the schema of pg_stat_statements, or "" when the extension is
 	// not installed in this database.
 	statements string
+	// statsSince says pg_stat_statements has stats_since, the time each entry
+	// was created: version 1.11 of the extension, PostgreSQL 17 and later.
+	statsSince bool
 	checks     []string
 	notes      []string
 }
@@ -196,6 +199,14 @@ func (d *DB) check(ctx context.Context) error {
 		}
 		if !stats {
 			d.notes = append(d.notes, "role is not in pg_monitor or pg_read_all_stats: queries of other roles are hidden")
+		}
+		if d.statements != "" {
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+				               WHERE c.relnamespace = $1::regnamespace AND c.relname = 'pg_stat_statements' AND a.attname = 'stats_since')`,
+				d.statements).Scan(&d.statsSince); err != nil {
+				return err
+			}
 		}
 		if d.statements == "" {
 			d.notes = append(d.notes, "pg_stat_statements is not installed in this database: pg_top_statements and pg_explain are off")

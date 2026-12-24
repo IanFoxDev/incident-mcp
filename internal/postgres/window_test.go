@@ -67,9 +67,28 @@ func TestSnapshotShowsCostlyStatements(t *testing.T) {
 	}
 }
 
+func TestHasPast(t *testing.T) {
+	start := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	many := counters{Calls: 50, TotalMS: 500}
+	for _, c := range []struct {
+		earlier counters
+		first   time.Time
+		want    bool
+	}{
+		{many, time.Time{}, true},
+		{many, start.Add(-time.Hour), true},
+		{many, start.Add(-5 * time.Second), false},
+		{counters{Calls: 3, TotalMS: 30}, time.Time{}, false},
+	} {
+		if got := hasPast(c.earlier, c.first, start); got != c.want {
+			t.Errorf("%+v first seen %v: %v", c.earlier, c.first, got)
+		}
+	}
+}
+
 func TestTopStatementsInAWindow(t *testing.T) {
 	l := newLab(t)
-	cs, _ := serve(t, l)
+	cs, d := serve(t, l)
 	// PostgreSQL 18 counts the same statement on tables of the same name in
 	// different schemas as one, so another test's calls would show here.
 	l.exec("SELECT pg_stat_statements_reset()")
@@ -122,8 +141,17 @@ func TestTopStatementsInAWindow(t *testing.T) {
 			slow = s
 		}
 	}
-	if slow.Calls != 3 || slow.TotalMS < 300 || slow.MeanMS < 100 || slow.SlowerX < 5 || slow.EarlierMeanMS <= 0 || slow.Database == "" {
+	if slow.Calls != 3 || slow.TotalMS < 300 || slow.MeanMS < 100 || slow.BusySessions < 0.1 || slow.Database == "" {
 		t.Fatalf("slow %+v in %+v", slow, top)
+	}
+	// The statement was first counted a second before the window: its past is
+	// the test, so it has none to compare with where PostgreSQL says so.
+	if d.version >= 170000 {
+		if slow.FirstSeen == "" || slow.SlowerX != 0 || slow.EarlierMeanMS != 0 {
+			t.Errorf("a new statement compared with its past: %+v", slow)
+		}
+	} else if slow.SlowerX < 5 || slow.EarlierMeanMS <= 0 {
+		t.Errorf("slower_x before PostgreSQL 17: %+v", slow)
 	}
 	if top.WindowSeconds != 2 {
 		t.Errorf("window %v", top.WindowSeconds)

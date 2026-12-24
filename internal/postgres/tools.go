@@ -42,7 +42,8 @@ func Register(s *server.Server, dbs []*DB) {
 		Name: "pg_top_statements",
 		Description: "The statements that cost the most since pg_stat_statements was last reset: calls, total and mean " +
 			"time, rows, cache hits and reads. With window_seconds, only what ran in the next few seconds, and how many " +
-			"times slower than before each statement is (slower_x): the way to see what costs the most now. Pass a " +
+			"times slower than before each statement is (slower_x), and busy_sessions: how many sessions on average did " +
+			"nothing but this statement. The way to see what costs the most now. Pass a " +
 			"query_id to pg_explain to see its plan." + src,
 	}, t.topStatements)
 	server.Add(s, &mcp.Tool{
@@ -400,8 +401,15 @@ type Statement struct {
 	BlocksHit   int64   `json:"shared_blocks_hit"`
 	BlocksRead  int64   `json:"shared_blocks_read"`
 	TempWritten int64   `json:"temp_blocks_written,omitempty"`
+	// BusySessions is the time the statement took in the window divided by the
+	// window: how many sessions on average did nothing else.
+	BusySessions float64 `json:"busy_sessions,omitempty"`
+	// FirstSeen is when pg_stat_statements began counting the statement, on
+	// PostgreSQL 17 and later.
+	FirstSeen string `json:"first_seen,omitempty"`
 	// EarlierMeanMS is the mean before the window and SlowerX how many times the
-	// mean in the window is that. Both need a window and enough earlier calls.
+	// mean in the window is that. Both need a window and enough earlier calls,
+	// counted from 10 minutes or more before the window when that is known.
 	EarlierMeanMS float64 `json:"earlier_mean_ms,omitempty"`
 	SlowerX       float64 `json:"slower_x,omitempty"`
 	Query         string  `json:"query"`

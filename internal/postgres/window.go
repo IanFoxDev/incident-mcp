@@ -14,6 +14,10 @@ import (
 // earlier mean to be worth comparing with.
 const minEarlierCalls = 10
 
+// minPast is how long before the window a statement must have been counted for
+// its earlier mean to be its past and not the incident itself.
+const minPast = 10 * time.Minute
+
 // statementKey is what pg_stat_statements counts by. Calls from inside functions
 // are added to the top-level ones.
 type statementKey struct {
@@ -24,6 +28,8 @@ type statementKey struct {
 type counters struct {
 	Calls, Rows, Hit, Read, Temp int64
 	TotalMS                      float64
+	// FirstSeen is when the entry was created, or zero when unknown.
+	FirstSeen time.Time
 }
 
 func (c counters) mean() float64 {
@@ -41,16 +47,20 @@ func (c counters) since(b counters) (delta, earlier counters) {
 	}
 	return counters{
 		Calls: c.Calls - b.Calls, Rows: c.Rows - b.Rows, Hit: c.Hit - b.Hit,
-		Read: c.Read - b.Read, Temp: c.Temp - b.Temp, TotalMS: c.TotalMS - b.TotalMS,
+		Read: c.Read - b.Read, Temp: c.Temp - b.Temp, TotalMS: c.TotalMS - b.TotalMS, FirstSeen: c.FirstSeen,
 	}, b
 }
 
 // countersOnce reads the totals of every statement but the server's own. It does
 // not ask for the query texts, which PostgreSQL keeps in a file.
-func countersOnce(ctx context.Context, tx pgx.Tx, schema string) (map[statementKey]counters, error) {
+func countersOnce(ctx context.Context, tx pgx.Tx, schema string, statsSince bool) (map[statementKey]counters, error) {
+	since := "NULL::timestamptz"
+	if statsSince {
+		since = "min(stats_since)"
+	}
 	rows, err := tx.Query(ctx, `
 		SELECT userid::text, dbid::text, queryid::text, sum(calls)::int8, sum(rows)::int8, sum(shared_blks_hit)::int8,
-		       sum(shared_blks_read)::int8, sum(temp_blks_written)::int8, sum(total_exec_time)::float8
+		       sum(shared_blks_read)::int8, sum(temp_blks_written)::int8, sum(total_exec_time)::float8, `+since+`
 		FROM `+schema+`.pg_stat_statements(false)
 		WHERE queryid IS NOT NULL AND userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
 		GROUP BY userid, dbid, queryid`)
@@ -62,8 +72,12 @@ func countersOnce(ctx context.Context, tx pgx.Tx, schema string) (map[statementK
 	for rows.Next() {
 		var k statementKey
 		var c counters
-		if err := rows.Scan(&k.User, &k.DB, &k.QueryID, &c.Calls, &c.Rows, &c.Hit, &c.Read, &c.Temp, &c.TotalMS); err != nil {
+		var first *time.Time
+		if err := rows.Scan(&k.User, &k.DB, &k.QueryID, &c.Calls, &c.Rows, &c.Hit, &c.Read, &c.Temp, &c.TotalMS, &first); err != nil {
 			return nil, err
+		}
+		if first != nil {
+			c.FirstSeen = first.UTC()
 		}
 		out[k] = c
 	}
@@ -86,12 +100,13 @@ func (d *DB) statementsInWindow(ctx context.Context, window time.Duration, order
 	schema := pgx.Identifier{d.statements}.Sanitize()
 	var before map[statementKey]counters
 	err := d.read(ctx, func(tx pgx.Tx) (err error) {
-		before, err = countersOnce(ctx, tx, schema)
+		before, err = countersOnce(ctx, tx, schema, d.statsSince)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -104,7 +119,7 @@ func (d *DB) statementsInWindow(ctx context.Context, window time.Duration, order
 	}
 	out := []Statement{}
 	err = d.read(ctx, func(tx pgx.Tx) error {
-		after, err := countersOnce(ctx, tx, schema)
+		after, err := countersOnce(ctx, tx, schema, d.statsSince)
 		if err != nil {
 			return err
 		}
@@ -134,7 +149,11 @@ func (d *DB) statementsInWindow(ctx context.Context, window time.Duration, order
 			s.Calls, s.Rows = c.delta.Calls, c.delta.Rows
 			s.TotalMS, s.MeanMS = roundTo(c.delta.TotalMS, 1), roundTo(c.delta.mean(), 2)
 			s.BlocksHit, s.BlocksRead, s.TempWritten = c.delta.Hit, c.delta.Read, c.delta.Temp
-			if c.earlier.Calls >= minEarlierCalls && c.earlier.mean() > 0 {
+			s.BusySessions = roundTo(c.delta.TotalMS/float64(window.Milliseconds()), 1)
+			if !c.delta.FirstSeen.IsZero() {
+				s.FirstSeen = c.delta.FirstSeen.Format(time.RFC3339)
+			}
+			if hasPast(c.earlier, c.delta.FirstSeen, start) {
 				s.EarlierMeanMS = roundTo(c.earlier.mean(), 2)
 				s.SlowerX = roundTo(c.delta.mean()/c.earlier.mean(), 1)
 			}
@@ -143,6 +162,16 @@ func (d *DB) statementsInWindow(ctx context.Context, window time.Duration, order
 		return nil
 	})
 	return out, err
+}
+
+// hasPast says whether the calls before the window are worth comparing with:
+// enough of them, and, when the entry's age is known, from before the incident
+// that may have started just before the window.
+func hasPast(earlier counters, firstSeen, start time.Time) bool {
+	if earlier.Calls < minEarlierCalls || earlier.mean() <= 0 {
+		return false
+	}
+	return firstSeen.IsZero() || start.Sub(firstSeen) >= minPast
 }
 
 // describe reads the database, user and text of statements, all in one query:
