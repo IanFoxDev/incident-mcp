@@ -26,7 +26,7 @@ import (
 	"github.com/ianfoxdev/incident-mcp/internal/tempo"
 )
 
-// version is set at build time with -ldflags "-X main.version=v0.2.0".
+// version is set at build time with -ldflags "-X main.version=v0.3.0".
 var version = "dev"
 
 const usage = `incident-mcp: read-only MCP server for incident triage

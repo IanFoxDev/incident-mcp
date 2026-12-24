@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 
 - `incident_snapshot` shows what is slow, not only what fails. For PostgreSQL,
@@ -73,6 +75,7 @@ All notable changes are listed here. The format follows
 - The incident lab: an orders service that breaks in four ways, with
   end-to-end tests through MCP.
 
-[Unreleased]: https://github.com/IanFoxDev/incident-mcp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/IanFoxDev/incident-mcp/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/IanFoxDev/incident-mcp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/IanFoxDev/incident-mcp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/IanFoxDev/incident-mcp/releases/tag/v0.1.0
