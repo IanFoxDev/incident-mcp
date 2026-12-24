@@ -8,21 +8,28 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- `pg_top_statements` takes `window_seconds`: the statements that ran between
-  two readings, and how many times slower than before each is (`slower_x`).
-- `incident_snapshot` shows the PostgreSQL statements that take the most time
-  right now (`costly`). It takes at least 3 seconds because of that.
-- `busy_sessions` in windowed statements: how many sessions on average did
-  nothing but the statement. On PostgreSQL 17 and later, `first_seen`, and no
-  `slower_x` for a statement first counted less than 10 minutes before the
-  window.
-- For MongoDB, `incident_snapshot` shows the 5 busiest collections over the
-  same sample (`busy`) and the collections that running operations read whole
-  (`collscans`).
+- `incident_snapshot` shows what is slow, not only what fails. For PostgreSQL,
+  `costly`: the 5 statements that took the most time over a 3 second sample,
+  with `busy_sessions` (how many sessions did nothing else) and `slower_x`
+  (the mean now against the statement's own past). For MongoDB, `busy`: the 5
+  busiest collections over the same sample, and `collscans`: the collections
+  that running operations read whole. See ADR 0004.
+- `pg_top_statements` takes `window_seconds`: only the statements that ran
+  between two readings, with `busy_sessions` and `slower_x`.
+- On PostgreSQL 17 and later, windowed statements carry `first_seen`, and
+  `slower_x` is left out for a statement first counted less than 10 minutes
+  before the sample: its past would be the incident itself.
+- A second agent run against the lab in `docs/agent-run.md`: 6 of 7 sessions
+  in a row found the cause, against 5 of 7 before; `slow-query` was found in a
+  separate run after `busy_sessions` was added.
 
 ### Changed
 
-- The lab's `slow-query` scenario runs for a minute instead of one burst.
+- `incident_snapshot` takes at least 3 seconds, or half of `limits.timeout`
+  when that is shorter, because of the sample. Sources still wait at the same
+  time.
+- The lab's `slow-query` scenario runs for a minute instead of one burst, so
+  it is still going when the agent looks.
 
 ## [0.2.0] - 2026-12-16
 

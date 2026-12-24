@@ -16,7 +16,7 @@ the rest impossible to ask for.
 
 | The agent can | The agent cannot |
 |---|---|
-| see lock chains, long transactions, the costliest statements and their plans | run SQL it wrote, or `EXPLAIN ANALYZE` |
+| see lock chains, long transactions, the statements that cost the most right now and their plans | run SQL it wrote, or `EXPLAIN ANALYZE` |
 | see running MongoDB operations and their plans, busy collections, replication lag, unused indexes | run a find or pipeline it wrote, or kill an operation |
 | look up your data through queries you wrote, such as an order by any of its ids | run a query of yours that writes or reads a large table whole: the server refuses to start with one |
 | see consumer lag and how it changes, unhealthy topics | consume with a group, commit or reset offsets, produce |
@@ -56,6 +56,30 @@ returns (cut down here):
      "waiting_for": "ShareLock on transactionid"},
     {"depth": 2, "pid": 103, "blocked_by": [101], "wait": "Lock:tuple"}]}}
 ```
+
+## What is slow right now
+
+Not every incident logs an error. A lookup that reads a whole table on every
+call fails nothing; it only keeps sessions busy. So the snapshot also measures
+cost: it reads `pg_stat_statements` and MongoDB's `top` twice, 3 seconds
+apart, and shows what ran in between. In the lab's `slow-query` scenario:
+
+```json
+{"costly": [{"query": "SELECT id, status FROM orders WHERE customer_email = $1",
+  "calls": 597, "total_ms": 5866.2, "mean_ms": 9.83, "busy_sessions": 2,
+  "first_seen": "2026-12-24T08:05:47Z"}]}
+```
+
+10 ms a call looks fine. `busy_sessions: 2` says two database sessions did
+nothing else for the whole sample. `slower_x`, the mean now against the
+statement's own past, is left out here because the statement has no past: it
+was first counted a minute ago. For MongoDB the snapshot shows the busiest
+collections and the ones that running operations read whole.
+
+In [agent runs](docs/agent-run.md) on the lab, with the scenarios one after
+another, Claude Code found the cause in 5 of 7 sessions before this and in 6 of
+7 with it. The seventh, `slow-query`, was found in a run of its own after
+`busy_sessions` was added.
 
 ## Your own queries
 
@@ -131,7 +155,7 @@ audit log.
 |---|---|
 | [tools.md](docs/tools.md) | every tool, its arguments and what it returns |
 | [config.md](docs/config.md) | the configuration file |
-| [snapshot.md](docs/snapshot.md) | `incident_snapshot` |
+| [snapshot.md](docs/snapshot.md) | `incident_snapshot`, and how it measures what is slow |
 | [postgres.md](docs/postgres.md), [mongodb.md](docs/mongodb.md), [kafka.md](docs/kafka.md), [logs-and-traces.md](docs/logs-and-traces.md) | the sources: credentials to create, what is checked at start |
 | [named-queries.md](docs/named-queries.md) | queries on your own tables and collections, and how they are checked |
 | [masking.md](docs/masking.md) | what is masked and how to add rules |
