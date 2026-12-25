@@ -27,6 +27,7 @@ docker compose up -d --build --wait
 |---|---|
 | orders-api | http://127.0.0.1:58081 (`LAB_API_PORT`) |
 | incident-mcp | http://127.0.0.1:58080/mcp (`LAB_MCP_PORT`), token `lab-token-0123456789abcdef0123456789` (`LAB_TOKEN`) |
+| incident-mcp, logs as templates | http://127.0.0.1:58082/mcp (`LAB_TEMPLATE_PORT`), same token: only Loki, with `text: template` ([incident-mcp-template.yaml](incident-mcp-template.yaml)) |
 | PostgreSQL | 127.0.0.1:55433 (`LAB_PG_PORT`), user `postgres`, password `postgres` |
 | MongoDB | inside the network only, user `root`, password `root` |
 
@@ -51,6 +52,7 @@ curl -X POST localhost:58081/_lab/scenario/lock
 | `slow-query` | for a minute, orders are looked up by email, which has no index | `incident_snapshot`: the lookup is first in `costly`; `pg_explain` by its `query_id`: `Seq Scan on orders` |
 | `double-charge` | the publish of an order times out and is retried; billing charges the order once per message | `find_order`: two succeeded charges with different PSP references; `order_timeline`: two `charge_succeeded` events; `logs_query` by the `trace_id` in the response: `publish timed out, retrying` |
 | `mongo-scan` | for a minute, order events are looked up by `psp_ref`, which has no index | `incident_snapshot`: `shop.order_events` in `collscans` and first in `busy`; `mongo_ops`: `COLLSCAN` on `shop.order_events` from `orders-api`, the filter as `{"psp_ref": "?"}`; `mongo_indexes`: no index on `psp_ref` |
+| `declined` | three orders paid with an expired card; billing logs `charge declined for Maria Lopez: card expired` with the cardholder in a field too | `logs_errors`: one line per cardholder. On port 58082: one group, `charge declined for <w> <w>: card expired`, the field as `"cardholder": "<v>"`, `order_id` and `decline_code` kept |
 | `reset` | mends `lock`, `lag`, `slow-query` and `mongo-scan` | |
 
 `find_order` and `order_timeline` are [named queries](../../docs/named-queries.md)
@@ -66,7 +68,8 @@ start; the response to `poison` has a `trace_id` to give it.
 
 `go test` in [e2e](e2e) runs each scenario and asks incident-mcp over HTTP, as
 an agent would: the cause must be found, and the card number and email in the
-poison message must not reach the client. It also checks that incident-mcp
+poison message must not reach the client, and the cardholder names of
+`declined` must not leave the template server. It also checks that incident-mcp
 refuses a PostgreSQL role that can insert and a named query that reads
 `orders` whole. CI runs it on every change.
 
@@ -80,6 +83,7 @@ missed and why.
 
 ## What it is not
 
-The service is written to break: a card number in an event, no index on a
+The service is written to break: a card number in an event, a name in a log
+message, no index on a
 column it searches, a provider call that holds the consumer, a charge recorded
 without asking whether the order was charged already. Do not copy it.

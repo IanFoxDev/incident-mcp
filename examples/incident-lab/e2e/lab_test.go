@@ -34,6 +34,8 @@ func env(name, def string) string {
 var (
 	apiURL = "http://127.0.0.1:" + env("LAB_API_PORT", "58081")
 	mcpURL = "http://127.0.0.1:" + env("LAB_MCP_PORT", "58080") + "/mcp"
+	// templateURL serves the same Loki with text: template.
+	templateURL = "http://127.0.0.1:" + env("LAB_TEMPLATE_PORT", "58082") + "/mcp"
 	pgURL  = "postgres://careless:careless@127.0.0.1:" + env("LAB_PG_PORT", "55433") + "/orders"
 	token  = env("LAB_TOKEN", "lab-token-0123456789abcdef0123456789")
 )
@@ -52,12 +54,14 @@ type agent struct {
 	cs *mcp.ClientSession
 }
 
-func connect(t *testing.T) *agent {
+func connect(t *testing.T) *agent { return connectTo(t, mcpURL) }
+
+func connectTo(t *testing.T, url string) *agent {
 	if os.Getenv("INCIDENT_MCP_LAB") == "" {
 		t.Skip("set INCIDENT_MCP_LAB=1 with the lab running")
 	}
 	c := mcp.NewClient(&mcp.Implementation{Name: "lab-e2e", Version: "1"}, nil)
-	cs, err := c.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: mcpURL, HTTPClient: &http.Client{Transport: bearer{}}}, nil)
+	cs, err := c.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: url, HTTPClient: &http.Client{Transport: bearer{}}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,6 +430,51 @@ func TestMongoScan(t *testing.T) {
 		if strings.Contains(i.Key, "psp_ref") {
 			t.Fatalf("an index on psp_ref: %+v", idx.Indexes)
 		}
+	}
+}
+
+// Billing names the cardholder in the line it logs. The full server shows the
+// names; the template server shows the same group with the names taken out.
+func TestDeclined(t *testing.T) {
+	full, tpl := connect(t), connectTo(t, templateURL)
+	scenario(t, "declined")
+	names := []string{"Maria Lopez", "Ana Silva", "Tom Hardy"}
+	type group struct {
+		Service  string
+		Template string
+		Count    int
+	}
+	eventually(t, "logs_errors on the full server", func() error {
+		text := full.call("logs_errors", map[string]any{"since_minutes": 5}, nil)
+		for _, n := range names {
+			if !strings.Contains(text, "charge declined for "+n) {
+				return fmt.Errorf("no %q: %s", n, text)
+			}
+		}
+		return nil
+	})
+	var errs struct{ Groups []group }
+	text := tpl.call("logs_errors", map[string]any{"since_minutes": 5}, &errs)
+	if !slices.ContainsFunc(errs.Groups, func(g group) bool {
+		return g.Service == "billing" && g.Template == "charge declined for <w> <w>: card expired" && g.Count >= 3
+	}) {
+		t.Fatalf("no group of declines: %s", text)
+	}
+	text += tpl.call("logs_query", map[string]any{"query": `{service_name="billing"} |= "declined"`, "since_minutes": 5}, nil)
+	text += tpl.call("incident_snapshot", nil, nil)
+	for _, n := range names {
+		for _, w := range strings.Fields(n) {
+			if strings.Contains(text, w) {
+				t.Fatalf("the template server returns %q: %s", w, text)
+			}
+		}
+	}
+	if !strings.Contains(text, `"decline_code":"expired_card"`) || !strings.Contains(text, `"cardholder":"\u003cv\u003e"`) {
+		t.Fatalf("want decline_code kept and cardholder out: %s", text)
+	}
+	res, err := tpl.cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "logs_query", Arguments: map[string]any{"query": `{service_name="billing"} | json`}})
+	if err != nil || !res.IsError {
+		t.Fatalf("a parser stage passed: %v %+v", err, res)
 	}
 }
 
