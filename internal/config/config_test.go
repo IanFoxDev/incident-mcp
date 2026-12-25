@@ -101,6 +101,9 @@ limits:
 	if l.Name != "logs" || l.Tenant != "prod" || l.BearerToken != "t0k" || l.Selector != `{service_name=~".+"}` {
 		t.Fatalf("loki %+v", l)
 	}
+	if l.Text != "full" {
+		t.Fatalf("text %q, want full by default", l.Text)
+	}
 	if c.Tempo[0].URL != "http://tempo:3200" || c.Limits.Window != Duration(30*time.Minute) {
 		t.Fatalf("tempo %+v, limits %+v", c.Tempo, c.Limits)
 	}
@@ -157,6 +160,10 @@ func TestErrors(t *testing.T) {
 		"negative window":   {"limits:\n  window: -1h\n", "negative"},
 		"short token":       {"http:\n  tokens:\n    - {name: oncall, token: abc}\n", "shorter than 32"},
 		"same token":        {"http:\n  tokens:\n    - {name: a, token: 0123456789abcdef0123456789abcdef}\n    - {name: b, token: 0123456789abcdef0123456789abcdef}\n", "same token"},
+		"text mode":         {"loki:\n  - {name: logs, url: 'http://l', text: words}\n", "full or template"},
+		"keep without mode": {"loki:\n  - {name: logs, url: 'http://l', keep_keys: [ref]}\n", "only with text: template"},
+		"bad keep key":      {"loki:\n  - {name: logs, url: 'http://l', text: template, keep_keys: ['[']}\n", "keep_keys pattern"},
+		"two words":         {"loki:\n  - {name: logs, url: 'http://l', text: template, allow_words: ['New York']}\n", "one word"},
 		"bad pattern":       {"masking:\n  patterns:\n    - name: acc\n      regexp: '('\n", "masking pattern acc"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -277,5 +284,15 @@ func TestMongoQueries(t *testing.T) {
 	both := "postgres:\n  - name: o\n    url: postgres://x\n    queries: [{name: a, description: x, sql: x}]\nmongodb:\n  - name: m\n    uri: mongodb://x\n    queries: [{name: a, description: x, database: d, collection: c, filter: {}}]\n"
 	if _, err := Parse([]byte(both), nil); err == nil || !strings.Contains(err.Error(), "used twice") {
 		t.Errorf("same name in postgres and mongodb: %v", err)
+	}
+}
+
+func TestLokiTemplate(t *testing.T) {
+	c, err := Parse([]byte("loki:\n  - {name: logs, url: 'http://l', text: template, keep_keys: ['order_*'], allow_words: [Stripe]}\n"), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := c.Loki[0]; l.Text != "template" || l.KeepKeys[0] != "order_*" || l.AllowWords[0] != "Stripe" {
+		t.Fatalf("loki %+v", l)
 	}
 }

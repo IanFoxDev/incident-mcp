@@ -80,6 +80,14 @@ type Loki struct {
 	// Selector is the stream selector for searches that have none of their own,
 	// such as by trace id; the default matches every stream with a service name.
 	Selector string `yaml:"selector"`
+	// Text is full, the default, or template: lines leave the server as their
+	// shape, with field values and capitalized words taken out (ADR 0005).
+	Text string `yaml:"text"`
+	// KeepKeys are added to the keys whose values a template keeps, as
+	// case-insensitive patterns such as order_* or *_ref.
+	KeepKeys []string `yaml:"keep_keys"`
+	// AllowWords are capitalized words a template keeps, such as Stripe.
+	AllowWords []string `yaml:"allow_words"`
 }
 
 // Kafka is one cluster. Messages are read without a consumer group; see
@@ -317,6 +325,36 @@ func Load(path string) (*Config, error) {
 
 var sourceName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
+var word = regexp.MustCompile(`^\pL+$`)
+
+// check fills in the defaults of a log store and checks its text settings.
+func (l *Loki) check() error {
+	if l.Selector == "" {
+		l.Selector = `{service_name=~".+"}`
+	}
+	switch l.Text {
+	case "":
+		l.Text = "full"
+	case "full", "template":
+	default:
+		return fmt.Errorf("loki %s: text %q, use full or template", l.Name, l.Text)
+	}
+	if l.Text == "full" && len(l.KeepKeys)+len(l.AllowWords) > 0 {
+		return fmt.Errorf("loki %s: keep_keys and allow_words apply only with text: template", l.Name)
+	}
+	for _, k := range l.KeepKeys {
+		if _, err := path.Match(k, ""); err != nil || k == "" {
+			return fmt.Errorf("loki %s: keep_keys pattern %q is not valid", l.Name, k)
+		}
+	}
+	for _, w := range l.AllowWords {
+		if !word.MatchString(w) {
+			return fmt.Errorf("loki %s: allow_words %q must be one word of letters", l.Name, w)
+		}
+	}
+	return nil
+}
+
 var variable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // Parse reads a configuration from YAML. ${NAME} is replaced with the environment
@@ -401,8 +439,8 @@ func Parse(raw []byte, lookup func(string) (string, bool)) (*Config, error) {
 	}
 	var https []HTTP
 	for i := range c.Loki {
-		if c.Loki[i].Selector == "" {
-			c.Loki[i].Selector = `{service_name=~".+"}`
+		if err := c.Loki[i].check(); err != nil {
+			return nil, err
 		}
 		https = append(https, c.Loki[i].HTTP)
 	}
