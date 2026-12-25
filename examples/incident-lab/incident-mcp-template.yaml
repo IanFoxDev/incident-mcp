@@ -1,0 +1,12 @@
+# The same Loki as incident-mcp.yaml, but its lines leave the server as
+# templates (docs/adr/0005-log-text-can-stay-on-the-server.md). Served on its
+# own port: an agent given both servers would read the full one.
+loki:
+  - name: logs
+    url: http://loki:3100
+    text: template
+http:
+  listen: ":8080"
+  tokens:
+    - name: lab
+      token: ${LAB_TOKEN}

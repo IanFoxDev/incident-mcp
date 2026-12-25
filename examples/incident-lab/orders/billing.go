@@ -52,6 +52,8 @@ func (b *billing) handle(r *kgo.Record) {
 	defer span.End()
 	var o struct {
 		ID          int64           `json:"order_id"`
+		CardNumber  string          `json:"card_number"`
+		Cardholder  string          `json:"cardholder"`
 		AmountCents json.RawMessage `json:"amount_cents"`
 	}
 	var cents int64
@@ -63,6 +65,13 @@ func (b *billing) handle(r *kgo.Record) {
 	}
 	if err != nil {
 		b.reject(ctx, span, r, err)
+		return
+	}
+
+	if o.CardNumber == expiredCard {
+		span.SetStatus(codes.Error, "card declined")
+		b.log.ErrorContext(ctx, fmt.Sprintf("charge declined for %s: card expired", o.Cardholder),
+			"order_id", o.ID, "cardholder", o.Cardholder, "decline_code", "expired_card")
 		return
 	}
 

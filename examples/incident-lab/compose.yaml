@@ -94,3 +94,18 @@ services:
     depends_on:
       orders-api: { condition: service_started }
       mongo: { condition: service_healthy }
+
+  # The same Loki, with lines sent as templates.
+  incident-mcp-template:
+    build: ../..
+    command: ["serve", "-http", "-config", "/etc/incident-mcp.yaml"]
+    environment:
+      LAB_TOKEN: ${LAB_TOKEN:-lab-token-0123456789abcdef0123456789}
+    volumes: ["./incident-mcp-template.yaml:/etc/incident-mcp.yaml:ro"]
+    ports: ["127.0.0.1:${LAB_TEMPLATE_PORT:-58082}:8080"]
+    healthcheck:
+      test: ["CMD", "/incident-mcp", "healthcheck"]
+      interval: 2s
+      retries: 30
+    depends_on:
+      loki: { condition: service_started }

@@ -55,6 +55,7 @@ type Order struct {
 	ID            int64           `json:"order_id"`
 	CustomerEmail string          `json:"customer_email"`
 	CardNumber    string          `json:"card_number"`
+	Cardholder    string          `json:"cardholder,omitempty"`
 	AmountCents   json.RawMessage `json:"amount_cents"`
 }
 
@@ -124,10 +125,12 @@ func (a *api) scenario(w http.ResponseWriter, r *http.Request) {
 		err = a.doubleCharge(ctx, out)
 	case "mongo-scan":
 		a.mongoScan(ctx)
+	case "declined":
+		err = a.declined(ctx, out)
 	case "reset":
 		err = a.reset(ctx)
 	default:
-		http.Error(w, "scenarios: lock, lag, poison, slow-query, double-charge, mongo-scan, reset", http.StatusNotFound)
+		http.Error(w, "scenarios: lock, lag, poison, slow-query, double-charge, mongo-scan, declined, reset", http.StatusNotFound)
 		return
 	}
 	if err != nil {
@@ -238,6 +241,24 @@ func (a *api) doubleCharge(ctx context.Context, out map[string]any) error {
 	}
 	out["order_id"] = o.ID
 	out["trace_id"] = span.SpanContext().TraceID().String()
+	return nil
+}
+
+// expiredCard is the public test card that providers decline as expired.
+const expiredCard = "4000000000000069"
+
+// declined places three orders paid with an expired card. Billing names the
+// cardholder in the line it logs, as code often does.
+func (a *api) declined(ctx context.Context, out map[string]any) error {
+	var ids []int64
+	for i, name := range []string{"Maria Lopez", "Ana Silva", "Tom Hardy"} {
+		o := Order{CustomerEmail: fmt.Sprintf("buyer%d@example.com", i), CardNumber: expiredCard, Cardholder: name, AmountCents: json.RawMessage("2500")}
+		if err := a.create(ctx, &o); err != nil {
+			return err
+		}
+		ids = append(ids, o.ID)
+	}
+	out["order_ids"] = ids
 	return nil
 }
 
