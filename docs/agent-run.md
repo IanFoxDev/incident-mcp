@@ -210,6 +210,42 @@ With that, all seven scenarios are found in a row, by the rule used for
 `mongo-scan` above: named with the right evidence and fix, not necessarily
 first.
 
+## Third run, with logs as templates
+
+v0.4.1, the same model, three sessions one after another on one lab. Every
+source as in the first two runs, except Loki, set to `text: template`
+([logs-and-traces.md](logs-and-traces.md#log-text-as-templates)). The question
+for the agent was the same; the lab was not restarted between sessions, so
+each one also saw what the earlier ones had left.
+
+| Session | Found | Calls | Cost |
+|---|---|---|---|
+| `declined` | yes: three orders declined for an expired card, and the orders left at `new` with no attempt recorded | 12 | $0.14 |
+| `poison` | yes: `amount_cents: "twelve"` stored as 0 and sent as is, billing dead-letters it | 10 | $0.09 |
+| double charge ticket | yes: the retried publish after a timeout that had landed, two succeeded charges, a refund of the second | 6 | $0.08 |
+
+38 calls, $0.40, no tool errors. None of the cardholder names (`Maria Lopez`,
+`Ana Silva`, `Tom Hardy`) appears anywhere in the three transcripts.
+
+What the templates did not get in the way of: `order_id`, `trace_id` and
+`decline_code` stay, so the agent went from the error group to `find_order` and
+`trace_get` as before. `publish timed out, retrying` is a constant message and
+arrives whole. In `declined` the agent noticed what had been taken out and
+turned it into advice: "Each error line includes the cardholder's name, in
+the message text and in a `cardholder` field. The tool masked it, but it is
+probably stored in plain text in Loki", and it asked the billing team to stop
+logging names.
+
+What it showed that the mode does not cover:
+
+- Templates are for Loki. In `poison` the agent read `"twelve"` from the dead
+  letter message (`kafka_peek`) and from the exception on the span
+  (`trace_get`). Kafka messages and span attributes are masked by key and
+  shape only.
+- It also read `"twelve"` in the name of the error group, which should have been
+  `<s>`: the group was named after the message still escaped as JSON. Fixed
+  after the run.
+
 ## Run it yourself
 
 ```sh
