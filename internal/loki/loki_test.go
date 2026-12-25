@@ -71,7 +71,12 @@ var fakes = map[string]*fake{}
 
 func serve(t *testing.T, url string) *mcp.ClientSession {
 	t.Helper()
-	s, err := Open(t.Context(), config.Loki{HTTP: config.HTTP{Name: "logs", URL: url}, Selector: `{service_name=~".+"}`})
+	return serveStore(t, config.Loki{HTTP: config.HTTP{Name: "logs", URL: url}, Selector: `{service_name=~".+"}`})
+}
+
+func serveStore(t *testing.T, c config.Loki) *mcp.ClientSession {
+	t.Helper()
+	s, err := Open(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}

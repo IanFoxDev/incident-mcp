@@ -35,6 +35,8 @@ type Store struct {
 	selector string
 	http     *httpget.Client
 	checks   []string
+	// shape is set when lines leave as templates.
+	shape *shape
 }
 
 // Open connects and reads Loki's version, which also checks the credentials.
@@ -49,13 +51,35 @@ func Open(ctx context.Context, c config.Loki) (*Store, error) {
 	if err := h.Get(ctx, pathBuild, nil, &build); err != nil {
 		return nil, fmt.Errorf("loki %s: %w", c.Name, err)
 	}
-	return &Store{
+	s := &Store{
 		Name: c.Name, selector: c.Selector, http: h,
 		checks: []string{
 			"connected to Loki " + build.Version,
 			"the client sends only GET requests, to " + strings.Join(h.Paths(), " and "),
 		},
-	}, nil
+	}
+	if c.Text == "template" {
+		s.shape = newShape(c.KeepKeys, c.AllowWords)
+		s.checks = append(s.checks, "lines leave as templates: field values only of kept keys, queries only with line filters")
+	}
+	return s, nil
+}
+
+// check refuses a query a store with templates cannot answer safely.
+func (s *Store) check(q string) error {
+	if s.shape == nil {
+		return nil
+	}
+	return lineFilters(q)
+}
+
+// template is what an error group is called: Template, or the template of a
+// store with text: template.
+func (s *Store) template(text string) string {
+	if s.shape == nil {
+		return Template(text)
+	}
+	return s.shape.text(text)
 }
 
 // Checks are what was verified at start.
@@ -280,6 +304,9 @@ func (t *tools) query(ctx context.Context, in QueryInput) (QueryResult, error) {
 	if q == "" {
 		return QueryResult{}, fmt.Errorf("pass query or trace_id")
 	}
+	if err := s.check(q); err != nil {
+		return QueryResult{}, err
+	}
 	limit := in.Limit
 	if limit <= 0 || limit > t.s.Limits().Rows {
 		limit = t.s.Limits().Rows
@@ -298,14 +325,14 @@ func (t *tools) queryIn(ctx context.Context, s *Store, q string, from, to time.T
 		entries, r.More = entries[:limit], true
 	}
 	for _, e := range entries {
-		l, n := t.line(e)
+		l, n := t.line(s, e)
 		r.masked += n
 		r.Lines = append(r.Lines, l)
 	}
 	return r, nil
 }
 
-func (t *tools) line(e entry) (Line, int) {
+func (t *tools) line(s *Store, e entry) (Line, int) {
 	m := t.s.Masker()
 	body, n := m.Body([]byte(e.line))
 	labels := map[string]string{}
@@ -315,6 +342,9 @@ func (t *tools) line(e entry) (Line, int) {
 			n++
 		}
 		labels[k] = v
+	}
+	if s.shape != nil {
+		body, labels = s.shape.line(body), s.shape.labels(labels)
 	}
 	return Line{Time: e.at.Format(time.RFC3339Nano), Labels: labels, Line: body}, n
 }
@@ -372,6 +402,9 @@ func (t *tools) errors(ctx context.Context, in ErrorsInput) (ErrorsResult, error
 	if q == "" {
 		q = s.selector
 	}
+	if err := s.check(q); err != nil {
+		return ErrorsResult{}, err
+	}
 	return t.errorsIn(ctx, s, q, from, to)
 }
 
@@ -395,13 +428,14 @@ func (t *tools) errorsIn(ctx context.Context, s *Store, q string, from, to time.
 			service = e.labels["job"]
 		}
 		text, _ := m.Text(message(e.line))
-		key := service + "\x00" + Template(text)
+		tpl := s.template(text)
+		key := service + "\x00" + tpl
 		g, ok := byKey[key]
 		if !ok {
 			// Entries are newest first: the first line of a group is its newest.
-			ex, n := t.line(e)
+			ex, n := t.line(s, e)
 			r.masked += n
-			g = &ErrorGroup{Service: service, Template: Template(text), Last: e.at.Format(time.RFC3339Nano), Example: &ex}
+			g = &ErrorGroup{Service: service, Template: tpl, Last: e.at.Format(time.RFC3339Nano), Example: &ex}
 			byKey[key] = g
 			order = append(order, key)
 		}
