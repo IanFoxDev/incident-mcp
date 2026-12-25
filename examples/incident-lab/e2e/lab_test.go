@@ -469,7 +469,7 @@ func TestDeclined(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(text, `"decline_code":"expired_card"`) || !strings.Contains(text, `"cardholder":"\u003cv\u003e"`) {
+	if !strings.Contains(text, `"decline_code":"expired_card"`) || !strings.Contains(text, `"cardholder":"<v>"`) {
 		t.Fatalf("want decline_code kept and cardholder out: %s", text)
 	}
 	res, err := tpl.cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "logs_query", Arguments: map[string]any{"query": `{service_name="billing"} | json`}})

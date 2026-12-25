@@ -161,8 +161,26 @@ func Add[In, Out any](s *Server, t *mcp.Tool, h func(context.Context, In) (Out, 
 			var zero Out
 			return nil, zero, err
 		}
-		return nil, out, nil
+		text, err := plain(out)
+		if err != nil {
+			var zero Out
+			return nil, zero, err
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, out, nil
 	})
+}
+
+// plain is the result as the agent reads it: JSON without the HTML escapes
+// json.Marshal adds, so <n> and <w> in templates arrive as written and not as
+// \u003cn\u003e.
+func plain(v any) (string, error) {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 // clean masks every string in out as text and cuts it to the text limit. It goes

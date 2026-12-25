@@ -389,3 +389,21 @@ func TestSampleWindow(t *testing.T) {
 		}
 	}
 }
+
+// Templates reach the agent as written, and clients that read structured
+// content still get the same value.
+func TestTextIsNotHTMLEscaped(t *testing.T) {
+	s := newServer(t, config.Defaults, audit.New(&bytes.Buffer{}), nil)
+	Add(s, &mcp.Tool{Name: "lines"}, func(context.Context, rowsInput) (rowsResult, error) {
+		return rowsResult{Lines: []string{"timeout after <n>ms & retry"}}, nil
+	})
+	res := call(t, connect(t, s), "lines", nil)
+	if got := text(res); got != `{"lines":["timeout after <n>ms & retry"]}` {
+		t.Fatalf("text %s", got)
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	var out rowsResult
+	if err := json.Unmarshal(raw, &out); err != nil || out.Lines[0] != "timeout after <n>ms & retry" {
+		t.Fatalf("structured %s: %v", raw, err)
+	}
+}

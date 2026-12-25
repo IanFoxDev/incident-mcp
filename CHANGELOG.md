@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Tool results reach the agent without HTML escapes: `<n>`, `<w>` and `&` arrive
+  as written, not as `\u003cn\u003e`. Structured content is unchanged.
+
 ## [0.4.0] - 2026-12-25
 
 ### Added
