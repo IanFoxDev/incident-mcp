@@ -146,7 +146,7 @@ the read-only role ([docs/postgres.md](docs/postgres.md)) and run
 
 ```sh
 docker run --rm -v "$PWD/incident-mcp.yaml:/etc/incident-mcp.yaml:ro" -e ORDERS_PG_PASSWORD \
-  ghcr.io/ianfoxdev/incident-mcp:0.3 check -config /etc/incident-mcp.yaml
+  ghcr.io/ianfoxdev/incident-mcp:0.4 check -config /etc/incident-mcp.yaml
 ```
 
 Run it on a laptop over stdio, or next to the systems over HTTP with a token per
@@ -185,7 +185,7 @@ audit log.
 
 ## Status
 
-v0.3. Until 1.0 a minor version may change tool
+v0.4. Until 1.0 a minor version may change tool
 names, results or the configuration; such changes are marked **BREAKING** in the
 [CHANGELOG](CHANGELOG.md).
 
