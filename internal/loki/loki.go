@@ -456,12 +456,19 @@ var (
 )
 
 // message is the part of a line that says what happened: the msg of a JSON or
-// logfmt line, or the whole line.
+// logfmt line, unescaped, or the whole line.
 func message(line string) string {
 	if m := jsonMessage.FindStringSubmatch(line); m != nil {
+		var msg string
+		if json.Unmarshal([]byte(`"`+m[1]+`"`), &msg) == nil {
+			return msg
+		}
 		return m[1]
 	}
 	if m := logfmtMessage.FindStringSubmatch(line); m != nil {
+		if msg, err := strconv.Unquote(`"` + m[1] + `"`); err == nil && m[1] != "" {
+			return msg
+		}
 		return m[1] + m[2]
 	}
 	return line

@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Error groups are named after the unescaped message of a JSON or logfmt line.
+  With `text: template`, a quoted value in a JSON message, such as
+  `not a number: \"twelve\"`, stayed in the group name; now it is `<s>`.
+
 ## [0.4.1] - 2026-12-25
 
 ### Fixed

@@ -242,7 +242,8 @@ func TestTemplate(t *testing.T) {
 		}
 	}
 	for line, want := range map[string]string{
-		`{"level":"error","msg":"charge \"x\" failed","code":7}`: `charge \"x\" failed`,
+		`{"level":"error","msg":"charge \"x\" failed","code":7}`: `charge "x" failed`,
+		`level=error msg="charge \"y\" failed" id=4`:             `charge "y" failed`,
 		`level=error msg="charge failed" id=4`:                   "charge failed",
 		`level=error msg=failed id=4`:                            "failed",
 		`plain text line`:                                        "plain text line",

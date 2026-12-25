@@ -93,7 +93,8 @@ func TestLineFilters(t *testing.T) {
 func TestTemplateStore(t *testing.T) {
 	answer := `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"service_name":"billing","customer":"Maria Lopez"},
 		"values":[["1797274742728569000","{\"level\":\"error\",\"msg\":\"charge declined for Maria Lopez\",\"customer\":\"Maria Lopez\",\"order_id\":42}"],
-		["1797274742728568000","level=error msg=\"charge declined for Ana Silva\" customer=\"Ana Silva\" order_id=43"]]}]}}`
+		["1797274742728568000","level=error msg=\"charge declined for Ana Silva\" customer=\"Ana Silva\" order_id=43"],
+		["1797274742728567000","{\"level\":\"error\",\"msg\":\"order rejected: amount is not a number: \\\"twelve\\\"\"}"]]}]}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == pathBuild {
 			_, _ = w.Write([]byte(`{"version":"3.7.11"}`))
@@ -118,14 +119,15 @@ func TestTemplateStore(t *testing.T) {
 	}
 	for name, v := range map[string]any{"logs_query": q, "logs_errors": e, "incident_snapshot": snap} {
 		b, _ := json.Marshal(v)
-		for _, who := range []string{"Maria", "Lopez", "Ana", "Silva"} {
+		for _, who := range []string{"Maria", "Lopez", "Ana", "Silva", "twelve"} {
 			if strings.Contains(string(b), who) {
 				t.Errorf("%s returns %q: %s", name, who, b)
 			}
 		}
 	}
-	if len(e.Groups) != 1 || e.Groups[0].Template != "charge declined for <w> <w>" || e.Groups[0].Count != 2 {
-		t.Errorf("groups %+v: want one group of two lines", e.Groups)
+	if len(e.Groups) != 2 || e.Groups[0].Template != "charge declined for <w> <w>" || e.Groups[0].Count != 2 ||
+		e.Groups[1].Template != "order rejected: amount is not a number: <s>" {
+		t.Errorf("groups %+v: want the declines in one group and the quoted value out", e.Groups)
 	}
 	if !strings.Contains(call(t, cs, "logs_query", map[string]any{"query": `{service_name="billing"} | json`}, nil), "line filters") {
 		t.Error("a parser stage passed")
