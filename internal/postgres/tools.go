@@ -43,7 +43,8 @@ func Register(s *server.Server, dbs []*DB) {
 		Description: "The statements that cost the most since pg_stat_statements was last reset: calls, total and mean " +
 			"time, rows, cache hits and reads. With window_seconds, only what ran in the next few seconds, and how many " +
 			"times slower than before each statement is (slower_x), and busy_sessions: how many sessions on average did " +
-			"nothing but this statement. The way to see what costs the most now. Pass a " +
+			"nothing but this statement. first_seen (PostgreSQL 17+) minutes before now means the statement is new, " +
+			"or its statistics were reset: compare it with when the incident began. The way to see what costs the most now. Pass a " +
 			"query_id to pg_explain to see its plan." + src,
 	}, t.topStatements)
 	server.Add(s, &mcp.Tool{

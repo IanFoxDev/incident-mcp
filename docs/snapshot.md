@@ -40,6 +40,9 @@ difference is what ran in between. So the snapshot takes at least 3 seconds
   less than 10 minutes before it (`first_seen`). A statement that a new code
   path started sending a minute ago has only the incident for a past, and 1
   would read as "as usual".
+- `first_seen` a few minutes before the incident began says the statement is
+  new: a deploy, a feature flag, a new code path. It also moves after
+  `pg_stat_statements_reset()`, so check that nobody reset the statistics.
 - Pass the `query_id` to `pg_explain` for the plan.
 
 Statements that took less than 1% of the sample are left out, so `costly` is

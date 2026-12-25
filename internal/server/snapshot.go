@@ -43,7 +43,7 @@ func (s *Server) AddPart(p Part) {
 			Description: "Every configured source at once over the last since_minutes: PostgreSQL lock chains, long " +
 				"transactions and the statements that take the most time right now (costly: busy_sessions is how many " +
 				"sessions did nothing else, slower_x compares with the statement's own past and is left out when it " +
-				"has none), Kafka groups that lag and topics that are unhealthy, Loki error groups, and with " +
+				"has none, first_seen minutes ago means it is new and may have come with the incident), Kafka groups that lag and topics that are unhealthy, Loki error groups, and with " +
 				"trace_id the trace and its log lines. The first call in an incident; then use each source's own " +
 				"tools for detail. A source that fails says why and the others still answer.",
 		}, s.snapshot)
