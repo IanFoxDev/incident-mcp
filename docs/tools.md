@@ -54,7 +54,7 @@ See [mongodb.md](mongodb.md).
 | Tool | Arguments | What it returns |
 |---|---|---|
 | `logs_errors` | `query`, `since_minutes`, `end` | error lines grouped by what they say, with numbers and ids taken out: count, service, first and last time, an example |
-| `logs_query` | `query` or `trace_id`, `since_minutes`, `end`, `limit` | log lines, newest first; JSON lines as JSON |
+| `logs_query` | `query` or `trace_id`, `since_minutes`, `end`, `limit` | log lines, newest first; JSON lines as JSON; templates on a store with `text: template` |
 | `trace_get` | `trace_id` | the trace as a tree of spans with errors, exceptions and the critical path; large traces keep those first |
 
 ## What there is no tool for

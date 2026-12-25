@@ -22,7 +22,7 @@ the rest impossible to ask for.
 | see consumer lag and how it changes, unhealthy topics | consume with a group, commit or reset offsets, produce |
 | read the last messages of the topics you list, such as `*.dlq` | read any other topic's messages |
 | group error logs, follow a trace id through logs and spans | write to Loki or Tempo, or call any other path of theirs |
-| get all of it in one call: `incident_snapshot` | see a card number, email, token or password: they are masked first |
+| get all of it in one call: `incident_snapshot` | see a card number, email, token or password: they are masked first; with `text: template`, the words of log lines either |
 
 The server starts only when the credentials it was given cannot write: a
 PostgreSQL role with `INSERT` anywhere, or a MongoDB user with `readWrite` on
@@ -80,6 +80,26 @@ In [agent runs](docs/agent-run.md) on the lab, with the scenarios one after
 another, Claude Code found the cause in 5 of 7 sessions before this and in 6 of
 7 with it. The seventh, `slow-query`, was found in a run of its own after
 `busy_sessions` was added.
+
+## Log text that stays on the server
+
+Masking finds a card number by its check digit and an email by its shape. A
+name inside a sentence has neither, and log messages are full of such
+sentences. A Loki store with `text: template` sends the shape of each line
+instead of its words. From the lab's `declined` scenario:
+
+```json
+{"msg": "charge declined for <w> <w>: card expired", "cardholder": "<v>",
+ "decline_code": "expired_card", "order_id": 300065, "trace_id": "e7f1b9a74170387afb1336304e50a6f2"}
+```
+
+Field values are dropped unless the key is one the agent needs to join with
+other sources, such as `order_id`, `trace_id` or `*_code`; capitalized words in
+the message become `<w>`. Queries may only filter lines, so a `| json` stage
+cannot bring a field back as a label. It is not name detection: a name in lower
+case still passes, and [logs-and-traces.md](docs/logs-and-traces.md#log-text-as-templates)
+lists what else does. Turn it on when the model runs at a provider and your
+logs were written before anyone thought of that.
 
 ## Your own queries
 
@@ -158,7 +178,7 @@ audit log.
 | [snapshot.md](docs/snapshot.md) | `incident_snapshot`, and how it measures what is slow |
 | [postgres.md](docs/postgres.md), [mongodb.md](docs/mongodb.md), [kafka.md](docs/kafka.md), [logs-and-traces.md](docs/logs-and-traces.md) | the sources: credentials to create, what is checked at start |
 | [named-queries.md](docs/named-queries.md) | queries on your own tables and collections, and how they are checked |
-| [masking.md](docs/masking.md) | what is masked and how to add rules |
+| [masking.md](docs/masking.md) | what is masked and how to add rules; log lines as templates are in [logs-and-traces.md](docs/logs-and-traces.md#log-text-as-templates) |
 | [serving.md](docs/serving.md), [clients.md](docs/clients.md) | stdio, HTTP with tokens, the audit log, client configs |
 | [agent-run.md](docs/agent-run.md) | Claude Code against the lab: what it found, what it missed and why |
 | [adr](docs/adr) | why it is built this way |

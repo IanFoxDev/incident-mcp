@@ -6,6 +6,24 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A Loki store can be set to `text: template`: lines leave the server as their
+  shape. Field values and labels become `<v>` unless their key is kept (time,
+  level, service, codes, `*_id` and `keep_keys`); messages keep their words
+  except quoted strings and capitalized words (`allow_words` keeps some).
+  Queries to such a store may only have line filters. The default stays
+  `text: full`. See ADR 0005.
+- Lab: a `declined` scenario that logs the cardholder's name, and a second
+  server on port 58082 that reads the same Loki with `text: template`. The e2e
+  test checks that no name leaves it.
+
+### Changed
+
+- The descriptions of `incident_snapshot` and `pg_top_statements` say what a
+  recent `first_seen` means: the statement is new, or its statistics were
+  reset.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

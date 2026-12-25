@@ -63,7 +63,9 @@ that does not compile, or matches an empty string, stops the start.
 
 - Names, addresses and other free text with no fixed shape: "refund for John Smith"
   stays as it is. Add a pattern when your data has a shape, such as a customer
-  number.
+  number. For logs, where most such text is, a store with `text: template`
+  sends the shape of each line instead of its words
+  ([logs-and-traces.md](logs-and-traces.md#log-text-as-templates)).
 - A card number glued to letters (`card4111111111111111`) or split in a way other
   than spaces and dashes.
 - Data under keys the rules do not name. Add the keys your payloads use.

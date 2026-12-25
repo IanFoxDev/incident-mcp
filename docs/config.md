@@ -50,6 +50,7 @@ loki:
     tenant: prod                        # X-Scope-OrgID
     bearer_token: ${LOKI_TOKEN}         # or username and password
     selector: '{service_name=~".+"}'    # streams searched by trace id; this is the default
+    text: full                          # or template: lines leave as their shape, see logs-and-traces.md
 
 tempo:
   - name: traces
