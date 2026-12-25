@@ -308,3 +308,56 @@ func TestLive(t *testing.T) {
 		t.Fatalf("errors show data: %s", raw)
 	}
 }
+
+// Loki returns structured metadata with the stream labels; a template store
+// takes the names out of both, and out of the line.
+func TestLiveTemplate(t *testing.T) {
+	url := os.Getenv("INCIDENT_MCP_TEST_LOKI")
+	if url == "" {
+		t.Skip("INCIDENT_MCP_TEST_LOKI is not set; the fake covers the tools")
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	trace := hex.EncodeToString(b)
+	service := "lab-" + trace[:8]
+	ts := strconv.FormatInt(time.Now().Add(-time.Second).UnixNano(), 10)
+	line := fmt.Sprintf(`{"level":"error","msg":"charge declined for Maria Lopez","customer":"Maria Lopez","order_id":42,"trace_id":%q}`, trace)
+	body, _ := json.Marshal(map[string]any{"streams": []any{map[string]any{
+		"stream": map[string]string{"service_name": service},
+		"values": []any{[]any{ts, line, map[string]string{"payer": "Maria Lopez"}}},
+	}}})
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, url+"/loki/api/v1/push", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("push: %d", resp.StatusCode)
+	}
+
+	cs := serveStore(t, config.Loki{HTTP: config.HTTP{Name: "logs", URL: url}, Selector: `{service_name=~".+"}`, Text: "template"})
+	var q QueryResult
+	for range 20 {
+		if e := call(t, cs, "logs_query", map[string]any{"trace_id": trace}, &q); e != "" {
+			t.Fatal(e)
+		}
+		if len(q.Lines) == 1 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	var e ErrorsResult
+	if msg := call(t, cs, "logs_errors", map[string]any{"query": fmt.Sprintf(`{service_name=%q}`, service)}, &e); msg != "" {
+		t.Fatal(msg)
+	}
+	raw, _ := json.Marshal([]any{q, e})
+	if len(q.Lines) != 1 || len(e.Groups) != 1 || e.Groups[0].Template != "charge declined for <w> <w>" ||
+		strings.Contains(string(raw), "Maria") || strings.Contains(string(raw), "Lopez") {
+		t.Fatalf("template store: %s", raw)
+	}
+	if l := q.Lines[0]; l.Labels["service_name"] != service || l.Labels["payer"] != "<v>" || l.Line.(map[string]any)["order_id"] != float64(42) {
+		t.Fatalf("line %+v: want the service and the order id kept, the payer out", l)
+	}
+}
