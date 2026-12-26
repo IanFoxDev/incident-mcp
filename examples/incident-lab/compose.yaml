@@ -98,6 +98,9 @@ services:
   # The same Loki, with lines sent as templates.
   incident-mcp-template:
     build: ../..
+    # Loki has no healthcheck and refuses connections for a few seconds after
+    # it starts; the server stops when a source does not answer, so it retries.
+    restart: unless-stopped
     command: ["serve", "-http", "-config", "/etc/incident-mcp.yaml"]
     environment:
       LAB_TOKEN: ${LAB_TOKEN:-lab-token-0123456789abcdef0123456789}
